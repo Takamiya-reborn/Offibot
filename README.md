@@ -9,24 +9,21 @@ CherryStudio、Claude Desktop 等支持 stdio MCP 的客户端配置结构相同
 ```json
 {
   "mcpServers": {
-    "offibot": {
-      "command": "<offibot.exe 的路径>",
-      "env": {
-        "OFFIBOT_WORKSPACE": "<工作目录路径>"
-      }
+    "@offibot/office": {
+      "command": "<offibot.exe 的路径>"
     }
   }
 }
 ```
 
 - `command`:exe 的实际路径(见下方「打包为 exe」);JSON 中路径写 `/` 或转义的 `\\`
-- `env.OFFIBOT_WORKSPACE`:工作目录(见下),建议设置,否则文件会生成到进程当前目录
+- 无需其他配置:生成的文件默认保存在 exe 所在目录;想换位置时可选设置 `env.OFFIBOT_WORKSPACE`
 - 开发调试时可不打包,用 uv 直接启动源码:
 
 ```json
 {
   "mcpServers": {
-    "offibot-dev": {
+    "@offibot/office-dev": {
       "command": "uv",
       "args": ["--directory", "<项目路径>", "run", "offibot"]
     }
@@ -38,7 +35,7 @@ CherryStudio、Claude Desktop 等支持 stdio MCP 的客户端配置结构相同
 
 ## 工作目录约定
 
-所有路径都相对 **工作目录**(`OFFIBOT_WORKSPACE` 环境变量;未设置时为服务器进程的当前目录):
+所有路径都相对 **工作目录**(`OFFIBOT_WORKSPACE` 环境变量;未设置时为 exe 所在目录,开发环境为项目根目录):
 
 | 路径               | 用途                                                |
 | ------------------ | --------------------------------------------------- |
@@ -81,7 +78,7 @@ src/offibot/
 │   ├── docx_tools.py     # Word 工具
 │   ├── xlsx_tools.py     # Excel 工具
 │   ├── pptx_tools.py     # PowerPoint 工具
-│   └── workspace_tools.py # 模型草稿区工具(save/read/list_intermediate)
+│   └── workspace_tools.py # 模型草稿区工具(save/read/list/clear_cache/get_workspace_path)
 └── assets/
     └── skills/           # 内置技能 markdown(随包打包)
 ```

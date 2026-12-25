@@ -16,12 +16,12 @@ def app_root() -> Path:
 
 
 def workspace_root() -> Path:
-    # 工作目录:MCP 宿主启动服务器进程时 cwd 不可控,用 OFFIBOT_WORKSPACE 指定;
-    # 未设置时回退到服务器进程当前目录
+    # 工作目录:OFFIBOT_WORKSPACE 优先;未设置时回退到 exe 所在目录(开发环境即项目根),
+    # 产物自包含,删掉目录即完全卸载,不向系统其他位置残留文件
     env = os.environ.get("OFFIBOT_WORKSPACE", "").strip()
     if env:
         return Path(env).expanduser()
-    return Path.cwd()
+    return app_root()
 
 
 def app_output_dir() -> Path:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from offibot.core.config import app_work_dir
+from offibot.core.config import app_output_dir, app_work_dir, workspace_root
 from offibot.tools.base import tool
 
 _DRAFTS_SUBDIR = "drafts"
@@ -14,6 +14,21 @@ def _drafts_dir() -> Path:
     d = app_work_dir() / _DRAFTS_SUBDIR
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def _clear_dir(d: Path) -> int:
+    # 清空目录内容(保留目录本身),返回删除的文件数;目录不存在视为空
+    if not d.exists():
+        return 0
+    n = 0
+    # 倒序遍历:子路径排在父路径之后,reverse 后先删内容再删空目录
+    for p in sorted(d.rglob("*"), reverse=True):
+        if p.is_file() or p.is_symlink():
+            p.unlink()
+            n += 1
+        elif p.is_dir():
+            p.rmdir()
+    return n
 
 
 def _safe_path(name: str) -> Path:
@@ -65,3 +80,30 @@ def list_intermediate() -> str:
     if not files:
         return "(工作区为空)"
     return "工作区文件:\n" + "\n".join(f"- {f}" for f in files)
+
+
+@tool
+def clear_cache(include_output: bool = False) -> str:
+    """清空缓存:删除模型草稿区(.offibot/drafts/)的全部中间/草稿文件。
+
+    Args:
+        include_output: 为 true 时同时清空最终产出目录(.output/)下所有已生成的文档,默认只清草稿区
+    """
+    drafts = _drafts_dir()
+    lines = [f"已清空草稿区 .offibot/drafts/:{_clear_dir(drafts)} 个文件"]
+    if include_output:
+        out = app_output_dir()
+        lines.append(f"已清空产出目录 .output/:{_clear_dir(out)} 个文件")
+    else:
+        lines.append("产出目录 .output/ 未改动;其中文件是最终产出,如需一并删除请传 include_output=true")
+    return "\n".join(lines)
+
+
+@tool
+def get_workspace_path() -> str:
+    """获取当前工作区根目录的绝对路径。生成的文档在根目录的 .output/ 下,草稿在 .offibot/drafts/ 下。
+
+    Args:
+        (无参数)
+    """
+    return str(workspace_root().resolve())

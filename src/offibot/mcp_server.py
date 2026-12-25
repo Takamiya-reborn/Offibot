@@ -14,37 +14,39 @@ import offibot.tools  # noqa: F401  导入即完成工具注册
 from offibot.core.skill import SkillLoader, make_skill_tools
 from offibot.tools import base as tool_registry
 
-app = Server("offibot")
 
-
-@app.list_tools()
-async def _list_tools() -> list[types.Tool]:
+async def _list_tools(_: object, __: object) -> types.ListToolsResult:
     # OpenAI 格式 schema -> MCP 格式:inputSchema 取 parameters 部分
-    return [
-        types.Tool(
-            name=t.name,
-            description=t.description,
-            inputSchema=t.parameters["function"]["parameters"],
-        )
-        for t in tool_registry.get_tools().values()
-    ]
+    return types.ListToolsResult(
+        tools=[
+            types.Tool(
+                name=t.name,
+                description=t.description,
+                inputSchema=t.parameters["function"]["parameters"],
+            )
+            for t in tool_registry.get_tools().values()
+        ]
+    )
 
 
-@app.call_tool()
-async def _call_tool(name: str, arguments: dict | None) -> list[types.TextContent]:
+async def _call_tool(_: object, params: types.CallToolRequestParams) -> types.CallToolResult:
     # 工具报错时把错误文本作为结果返回,让宿主侧模型看到后自行修正,
     # 而不是直接抛 MCP 协议错误终止调用
+    name = params.name
     tool = tool_registry.get_tool(name)
     if tool is None:
         result = f"错误: 未注册的工具 '{name}'"
     else:
         try:
-            result = tool.run(**(arguments or {}))
+            result = tool.run(**(params.arguments or {}))
         except TypeError as exc:
             result = f"工具参数不匹配({exc}),请核对工具的参数定义后重试。"
         except Exception as exc:
             result = f"工具执行出错: {type(exc).__name__}: {exc}"
-    return [types.TextContent(type="text", text=result)]
+    return types.CallToolResult(content=[types.TextContent(type="text", text=result)])
+
+
+app = Server("offibot", on_list_tools=_list_tools, on_call_tool=_call_tool)
 
 
 async def _serve() -> None:
