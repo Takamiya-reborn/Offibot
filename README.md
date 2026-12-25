@@ -37,13 +37,14 @@ CherryStudio、Claude Desktop 等支持 stdio MCP 的客户端配置结构相同
 
 所有路径都相对 **工作目录**(`OFFIBOT_WORKSPACE` 环境变量;未设置时为 exe 所在目录,开发环境为项目根目录):
 
-| 路径               | 用途                                                |
-| ------------------ | --------------------------------------------------- |
-| `.output/docx`     | 生成的 Word 文件                                    |
-| `.output/xlsx`     | 生成的 Excel 文件                                   |
-| `.output/pptx`     | 生成的 PPT 文件                                     |
-| `.offibot/drafts/` | 模型草稿/中间文件(save_intermediate 等工具)         |
-| `skills/`          | 自定义技能目录,放入 `.md` 文件即被自动识别,无需重启 |
+| 路径                    | 用途                                                |
+| ----------------------- | --------------------------------------------------- |
+| `.output/docx`          | 生成的 Word 文件                                    |
+| `.output/xlsx`          | 生成的 Excel 文件                                   |
+| `.output/pptx`          | 生成的 PPT 文件                                     |
+| `.offibot/drafts/`      | 模型草稿/中间文件(save_intermediate 等工具)         |
+| `.offibot/attachments/` | 从对话框粘贴/发送的文件导入副本(import_file 工具)   |
+| `skills/`               | 自定义技能目录,放入 `.md` 文件即被自动识别,无需重启 |
 
 只传文件名时,生成文件按扩展名自动归档到对应 `.output` 子目录;工具返回值会包含实际保存路径。`.offibot` 不影响最终产出,可随时整体删除。
 
@@ -75,10 +76,10 @@ src/offibot/
 │   └── skill.py          # 技能加载器(skills/*.md 的调用接口)
 ├── tools/
 │   ├── base.py           # @tool 装饰器 + 注册表(自动生成 JSON Schema)+ 路径解析
-│   ├── docx_tools.py     # Word 工具
+│   ├── docx_tools.py     # Word 工具(read 含文本框/outline;create 支持 style_spec 与表格属性行)
 │   ├── xlsx_tools.py     # Excel 工具
 │   ├── pptx_tools.py     # PowerPoint 工具
-│   └── workspace_tools.py # 模型草稿区工具(save/read/list/clear_cache/get_workspace_path)
+│   └── workspace_tools.py # 草稿区/附件/产出区工具(import_file/save/read/list/delete/clear_cache)
 └── assets/
     └── skills/           # 内置技能 markdown(随包打包)
 ```

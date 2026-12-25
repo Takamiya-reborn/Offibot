@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, get_args, get_origin, get_type_hints
 
-from offibot.core.config import app_output_dir
+from offibot.core.config import app_output_dir, app_work_dir, workspace_root
 
 _TOOLS: dict[str, "Tool"] = {}
 
@@ -24,24 +24,34 @@ _OUTPUT_DIRS = {".docx": "docx", ".xlsx": "xlsx", ".pptx": "pptx"}
 
 
 def resolve_output(path: str | Path) -> Path:
-    # 输出路径:未指定目录的文件名重定向到默认目录;父目录不存在则自动创建
+    # 输出路径:相对路径一律锚定到工作区根(README 约定"所有路径都相对工作目录");
+    # 未指定目录的裸文件名按扩展名重定向到默认目录;父目录不存在则自动创建
     p = Path(path)
-    out_dir = _OUTPUT_DIRS.get(p.suffix.lower())
-    if p.parent == Path(".") and out_dir:
-        p = app_output_dir() / out_dir / p
+    if not p.is_absolute():
+        out_dir = _OUTPUT_DIRS.get(p.suffix.lower())
+        if p.parent == Path(".") and out_dir:
+            p = app_output_dir() / out_dir / p
+        else:
+            p = workspace_root() / p
     p.parent.mkdir(parents=True, exist_ok=True)
     return p
 
 
 def resolve_existing(path: str | Path) -> Path:
-    # 已有文件路径:裸文件名在当前目录找不到时,去默认输出目录找
+    # 已有文件路径:相对路径依次尝试 工作区锚定 → 当前目录 → 产出目录 → 草稿区 → 附件区
     p = Path(path)
-    if p.parent == Path(".") and not p.is_file():
-        out_dir = _OUTPUT_DIRS.get(p.suffix.lower())
-        if out_dir:
-            candidate = app_output_dir() / out_dir / p
+    if not p.is_absolute():
+        candidates = [workspace_root() / p, p]
+        if p.parent == Path("."):
+            out_dir = _OUTPUT_DIRS.get(p.suffix.lower())
+            if out_dir:
+                candidates.append(app_output_dir() / out_dir / p)
+            candidates.append(app_work_dir() / "drafts" / p)
+            candidates.append(app_work_dir() / "attachments" / p)
+        for candidate in candidates:
             if candidate.is_file():
                 return candidate
+        p = candidates[0]  # 都不存在时返回工作区锚定路径,让报错信息指向工作区
     return p
 
 

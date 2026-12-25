@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from offibot.core.config import app_output_dir, app_work_dir, workspace_root
 from offibot.tools.base import tool
 
 _DRAFTS_SUBDIR = "drafts"
+_ATTACHMENTS_SUBDIR = "attachments"
 
 
 def _drafts_dir() -> Path:
     d = app_work_dir() / _DRAFTS_SUBDIR
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _attachments_dir() -> Path:
+    # 用户从对话框粘贴/发送的文件导入后统一放这里,与模型草稿区分开
+    d = app_work_dir() / _ATTACHMENTS_SUBDIR
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -33,12 +42,34 @@ def _clear_dir(d: Path) -> int:
 
 def _safe_path(name: str) -> Path:
     # 校验草稿文件名:必须是相对路径,不允许目录穿越
+    return _safe_under(name, _drafts_dir())
+
+
+def _safe_under(name: str, base: Path) -> Path:
+    # 校验相对文件名并拼到 base 下:不允许绝对路径和目录穿越
     p = Path(name)
     if p.is_absolute() or ".." in p.parts or not p.name:
         raise ValueError(
             f"非法文件名 '{name}':只能使用工作区内的相对文件名(如 notes.txt 或 temp/data.md)"
         )
-    return _drafts_dir() / p
+    return base / p
+
+
+def _dir_tree(d: Path, label: str) -> str:
+    # 列出目录下全部文件(含子目录),带大小
+    if not d.exists():
+        return f"({label}为空)"
+    files = sorted(d.rglob("*"))
+    if not files:
+        return f"({label}为空)"
+    lines = [f"{label}文件:"]
+    for p in files:
+        rel = p.relative_to(d)
+        if p.is_file():
+            lines.append(f"- {rel}({p.stat().st_size} 字节)")
+        else:
+            lines.append(f"- {rel}/")
+    return "\n".join(lines)
 
 
 @tool
@@ -73,6 +104,32 @@ def read_intermediate(name: str, max_chars: int = 20000) -> str:
 
 
 @tool
+def import_file(source: str, name: str = "") -> str:
+    """把用户从对话框粘贴/发送的文件(或本地任意路径的文件)复制一份到工作区 .offibot/attachments/ 下,之后 docx_read 等工具用文件名即可直接读取。客户端附件不会自动进入工作区,处理用户文件前先调用本工具。
+
+    Args:
+        source: 源文件的绝对路径(用户粘贴文件时客户端给出的临时路径,或用户磁盘上的任意位置)
+        name: 存放文件名,默认沿用源文件名;同名文件会被覆盖
+    """
+    # 宿主模型转述路径时常带引号、尖括号或 file:// 前缀,统一剥掉
+    src = Path(source.strip().strip("\"'<>").removeprefix("file://").strip())
+    if not src.is_file():
+        return f"源文件不存在: {source}\n请向用户确认粘贴文件的实际路径(客户端聊天里的附件不会自动进入工作区)"
+    dest_name = name.strip() or src.name
+    dest = _safe_under(dest_name, _attachments_dir())
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    overwritten = dest.exists()
+    shutil.copy2(src, dest)
+    hint = ""
+    if dest.suffix.lower() in (".docx", ".xlsx", ".pptx"):
+        hint = f"\n之后可直接用文件名 '{dest.name}' 调用 docx_read / xlsx_read / pptx_read 读取"
+    return (
+        f"已导入: {dest.resolve()}" + ("(覆盖同名文件)" if overwritten else "")
+        + f"\n源文件保留在原位置: {src.resolve()}{hint}"
+    )
+
+
+@tool
 def list_intermediate() -> str:
     """列出工作区中已保存的全部中间/草稿文件。"""
     d = _drafts_dir()
@@ -80,6 +137,12 @@ def list_intermediate() -> str:
     if not files:
         return "(工作区为空)"
     return "工作区文件:\n" + "\n".join(f"- {f}" for f in files)
+
+
+@tool
+def list_output() -> str:
+    """列出最终产出目录 .output/ 下的全部文件(含 docx/xlsx/pptx 子目录),带文件大小。"""
+    return _dir_tree(app_output_dir(), ".output/")
 
 
 @tool
@@ -97,6 +160,47 @@ def clear_cache(include_output: bool = False) -> str:
     else:
         lines.append("产出目录 .output/ 未改动;其中文件是最终产出,如需一并删除请传 include_output=true")
     return "\n".join(lines)
+
+
+@tool
+def delete_file(name: str, area: str = "drafts", recursive: bool = False) -> str:
+    """删除单个文件或子目录(草稿或产出),不影响其他内容。删除目录时必须传 recursive=true。
+
+    Args:
+        name: 相对文件名或子目录名,如 简历_v2.docx、temp/notes.md 或 _selftest
+        area: drafts 删除 .offibot/drafts/ 下的草稿(默认);output 删除 .output/ 下的产出;workspace 删除工作区根下的散落文件(docx_create 等用子目录相对路径生成的文件落在这里,慎用,可能包含用户自己的文件)
+        recursive: 目标是子目录时置 true 连同全部内容删除;默认 false,删到目录会拒绝
+    """
+    area = area.strip().lower()
+    if area == "drafts":
+        base, label = _drafts_dir(), ".offibot/drafts/"
+    elif area == "output":
+        base, label = app_output_dir(), ".output/"
+    elif area == "workspace":
+        base, label = workspace_root(), "工作区/"
+    else:
+        return f"未知区域 '{area}':只能为 drafts、output 或 workspace"
+    p = _safe_under(name, base)
+    if p.is_dir():
+        if not recursive:
+            return f"'{label}{name}' 是子目录,删除目录需传 recursive=true"
+        n = sum(1 for q in p.rglob("*") if q.is_file())
+        shutil.rmtree(p)
+        return f"已删除目录 {label}{name}(含 {n} 个文件)"
+    if not p.is_file():
+        # 只传裸文件名时在区域内递归找同名文件(如 output 区的 docx/简历.docx)
+        if len(Path(name).parts) > 1 or not base.exists():
+            return f"文件不存在: {label}{name}"
+        matches = [q for q in base.rglob(Path(name).name) if q.is_file()]
+        if len(matches) == 1:
+            p = matches[0]
+        elif len(matches) > 1:
+            found = "\n".join(f"- {q.relative_to(base)}" for q in matches)
+            return f"找到多个同名文件,请指定完整相对路径:\n{found}"
+        else:
+            return f"文件不存在: {label}{name}"
+    p.unlink()
+    return f"已删除 {label}{name}"
 
 
 @tool
