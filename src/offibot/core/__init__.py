@@ -1,13 +1,11 @@
-# core 包:AI 核心(配置、Agent 循环、技能加载)
+# core 包:配置、技能加载(MCP 模式下模型由宿主提供,Agent 循环已移除)
 # 导出用 __all__ + __getattr__ 惰性完成,避免 tools.base ↔ core.skill 循环导入
 
 from typing import Any
 
-__all__ = ["Agent", "Settings", "Skill", "SkillLoader", "make_skill_tools"]
+__all__ = ["Skill", "SkillLoader", "make_skill_tools"]
 
 _LAZY_IMPORTS = {
-    "Agent": "offibot.core.agent",
-    "Settings": "offibot.core.config",
     "Skill": "offibot.core.skill",
     "SkillLoader": "offibot.core.skill",
     "make_skill_tools": "offibot.core.skill",

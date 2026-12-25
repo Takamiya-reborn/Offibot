@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from offibot.core.config import workspace_root
 from offibot.tools.base import register_tool
 
 _BUILTIN_SKILLS_DIR = Path(__file__).resolve().parent.parent / "assets" / "skills"
@@ -52,7 +53,7 @@ def _parse_skill_md(path: Path) -> Skill:
 class SkillLoader:
     # 扫描一个或多个 skills 目录
     def __init__(self, extra_dirs: list[Path] | None = None) -> None:
-        dirs = [_BUILTIN_SKILLS_DIR, Path.cwd() / "skills"]
+        dirs = [_BUILTIN_SKILLS_DIR, workspace_root() / "skills"]
         if extra_dirs:
             dirs.extend(extra_dirs)
         self.dirs: list[Path] = dirs

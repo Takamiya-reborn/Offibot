@@ -1,51 +1,69 @@
 # Offibot
 
-命令行 Office AI 助手:通过自然语言创建和编辑 Word / Excel / PowerPoint 文件。无前端,打包后是一个独立的 `offibot.exe`。
+Office MCP 服务器:把 Word(.docx)/ Excel(.xlsx)/ PowerPoint(.pptx)文件操作以 MCP 工具的形式暴露出来,可轻量接入 CherryStudio、Claude Desktop 等任意支持 MCP 的客户端。LLM 由宿主客户端提供,Offibot 只负责文件操作。
 
-## 普通用户使用方法(非开发者)
+## 接入 MCP 客户端
 
-只需两个东西:`offibot.exe` 和一个 API Key。
+CherryStudio、Claude Desktop 等支持 stdio MCP 的客户端配置结构相同,以 CherryStudio 为例(设置 → MCP 服务器 → 从 JSON 导入,粘贴整段配置):
 
-### 1. 首次配置
-
-在 exe 所在目录新建一个名为 `.env` 的文本文件,内容:
-
-```ini
-OPENAI_API_KEY=sk-你的密钥
+```json
+{
+  "mcpServers": {
+    "offibot": {
+      "command": "<offibot.exe 的路径>",
+      "env": {
+        "OFFIBOT_WORKSPACE": "<工作目录路径>"
+      }
+    }
+  }
+}
 ```
 
-> 也可以不建文件,改为在系统环境变量中设置 `OPENAI_API_KEY`(设置 → 系统 → 高级系统设置 → 环境变量),一次配置永久生效。
+- `command`:exe 的实际路径(见下方「打包为 exe」);JSON 中路径写 `/` 或转义的 `\\`
+- `env.OFFIBOT_WORKSPACE`:工作目录(见下),建议设置,否则文件会生成到进程当前目录
+- 开发调试时可不打包,用 uv 直接启动源码:
 
-可选配置项:
-
-```ini
-OPENAI_BASE_URL=https://api代理地址/v1   # 使用兼容接口/代理时填写
-OFFIBOT_MODEL=gpt-4o-mini                # 默认模型
-OFFIBOT_MAX_TURNS=20                     # 单次任务最大工具调用轮数
+```json
+{
+  "mcpServers": {
+    "offibot-dev": {
+      "command": "uv",
+      "args": ["--directory", "<项目路径>", "run", "offibot"]
+    }
+  }
+}
 ```
 
-### 2. 运行
+- 接入后即可在对话中直接说"创建一个记录团队分工的 Excel 表",模型会自动调用对应工具
 
-打开「命令提示符」或「PowerShell」,cd 到 exe 所在目录:
+## 工作目录约定
 
-```bat
-.\offibot.exe
-.\offibot.exe run "创建一个记录团队分工的 Excel 表"
-.\offibot.exe skills
-.\offibot.exe tools
+所有路径都相对 **工作目录**(`OFFIBOT_WORKSPACE` 环境变量;未设置时为服务器进程的当前目录):
+
+| 路径               | 用途                                                |
+| ------------------ | --------------------------------------------------- |
+| `.output/docx`     | 生成的 Word 文件                                    |
+| `.output/xlsx`     | 生成的 Excel 文件                                   |
+| `.output/pptx`     | 生成的 PPT 文件                                     |
+| `.offibot/drafts/` | 模型草稿/中间文件(save_intermediate 等工具)         |
+| `skills/`          | 自定义技能目录,放入 `.md` 文件即被自动识别,无需重启 |
+
+只传文件名时,生成文件按扩展名自动归档到对应 `.output` 子目录;工具返回值会包含实际保存路径。`.offibot` 不影响最终产出,可随时整体删除。
+
+## 自定义技能(可选)
+
+在工作目录新建 `skills` 文件夹,放入 `.md` 技能文件:
+
+```markdown
+---
+name: my-skill
+description: 技能用途一句话(模型靠它决定何时加载)
+---
+
+技能正文:具体的工作流程、格式要求、注意事项……
 ```
 
-第一条进入交互式对话(推荐);`skills` 查看可用技能;`tools` 查看支持的文件操作。
-
-交互模式中可以连续对话,输入 `/reset` 清空上下文,`/skills` 查看技能,`/exit` 或 `Ctrl+C` 退出。
-
-生成的文件按类型自动归档到 **exe 所在目录**下的 `.output` 文件夹:`.output/docx`(Word)、`.output/xlsx`(Excel)、`.output/pptx`(PowerPoint),文件夹会自动创建;也可以直接告诉 AI 保存到其他位置。
-
-程序运行还会在 exe 所在目录维护一个 `.offibot` 工作目录(自动创建):模型完成任务时的草稿和中间文件存放在 `.offibot/drafts/`,会话日志存放在 `.offibot/logs/`。这两个目录不影响最终产出,可随时整体删除。
-
-### 3. 自定义技能(可选)
-
-在 exe 所在目录新建 `skills` 文件夹,放入 `.md` 技能文件即可被自动识别,无需重新下载程序。
+模型通过内置的 `list_skills` / `load_skill` 工具按需加载技能内容。
 
 ## 开发者指南
 
@@ -53,12 +71,12 @@ OFFIBOT_MAX_TURNS=20                     # 单次任务最大工具调用轮数
 
 ```
 src/offibot/
-├── cli.py                # 命令行入口(chat / run / skills / tools 子命令)
-├── core/                 # AI 部分
-│   ├── config.py         # 配置(.env、模型、轮数)与目录约定(.output / .offibot)
-│   ├── agent.py          # Agent 主循环(OpenAI function calling)+ 会话日志
+├── cli.py                # 命令行入口(默认/ mcp 启动服务器;tools / skills 调试用)
+├── mcp_server.py         # MCP 服务器(stdio):注册表 -> MCP 工具
+├── core/
+│   ├── config.py         # 工作目录约定(.output / .offibot)与 .env 加载
 │   └── skill.py          # 技能加载器(skills/*.md 的调用接口)
-├── tools/                # Office 工具
+├── tools/
 │   ├── base.py           # @tool 装饰器 + 注册表(自动生成 JSON Schema)+ 路径解析
 │   ├── docx_tools.py     # Word 工具
 │   ├── xlsx_tools.py     # Excel 工具
@@ -68,21 +86,27 @@ src/offibot/
     └── skills/           # 内置技能 markdown(随包打包)
 ```
 
-技能搜索顺序:包内 `assets/skills/` → 当前目录 `./skills/` → `--skills-dir` 指定的目录。
+技能搜索顺序:包内 `assets/skills/` → 工作目录 `skills/` → `--skills-dir` 指定的目录。
 
 ### 快速开始
 
 ```bash
 uv sync
-cp .env.example .env   # 填入 OPENAI_API_KEY
-
-uv run offibot chat
-uv run offibot run "创建一个记录团队分工的 Excel 表"
+uv run offibot tools   # 查看已注册工具
+uv run offibot skills  # 查看可用技能
 ```
+
+### 用 MCP Inspector 调试
+
+```bash
+npx @modelcontextprotocol/inspector uv run offibot
+```
+
+打开终端里给出的地址,即可在浏览器中查看工具列表并实际调用工具。
 
 ### 添加工具
 
-在 `src/offibot/tools/` 新建模块,用 `@tool` 装饰函数,然后在 `tools/__init__.py` 中 import 该模块即可。参数类型注解和 docstring 会自动生成 OpenAI function calling 的 JSON Schema:
+在 `src/offibot/tools/` 新建模块,用 `@tool` 装饰函数,然后在 `tools/__init__.py` 中 import 该模块即可,会被自动暴露为 MCP 工具。参数类型注解和 docstring 会自动生成 JSON Schema:
 
 ```python
 from offibot.tools.base import tool
@@ -101,18 +125,7 @@ def my_tool(path: str, limit: int = 10) -> str:
 
 ### 添加技能
 
-在 `src/offibot/assets/skills/`(随程序打包)或项目根目录 `skills/`(仅本机)下写 `.md` 文件:
-
-```markdown
----
-name: my-skill
-description: 技能用途一句话(模型靠它决定何时加载)
----
-
-技能正文:具体的工作流程、格式要求、注意事项……
-```
-
-模型会通过内置的 `list_skills` / `load_skill` 工具按需加载技能内容。
+在 `src/offibot/assets/skills/`(随程序打包)或工作目录 `skills/` 下写 `.md` 文件,格式见上文「自定义技能」。
 
 ### 打包为 offibot.exe
 
@@ -120,4 +133,4 @@ description: 技能用途一句话(模型靠它决定何时加载)
 .\build.ps1
 ```
 
-脚本内部执行 `uv run python -m PyInstaller package.spec --noconfirm`,产物为 `dist/offibot.exe`。打包配置在 [package.spec](package.spec) 中维护:通过 `collect_data_files("offibot")` 把 `assets/skills/` 下的技能一起打进 exe。若后续新增了依赖(Python 包),PyInstaller 一般能自动发现,遇到隐藏导入问题时在 spec 的 `hiddenimports` 中补充。
+脚本内部执行 `uv run python -m PyInstaller package.spec --noconfirm`,产物为 `dist/offibot.exe`。打包配置在 [package.spec](package.spec) 中维护:通过 `collect_data_files("offibot")` 把 `assets/skills/` 下的技能一起打进 exe。CherryStudio 的 `command` 直接填 exe 路径即可。
