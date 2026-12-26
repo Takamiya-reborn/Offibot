@@ -25,19 +25,18 @@ def _attachments_dir() -> Path:
     return d
 
 
-def _clear_dir(d: Path) -> int:
-    # 清空目录内容(保留目录本身),返回删除的文件数;目录不存在视为空
+def _clear_dir(d: Path) -> tuple[int, list[str]]:
+    # 清空目录内容(保留目录本身),返回 (删除文件数, 相对路径清单);目录不存在视为空
     if not d.exists():
-        return 0
-    n = 0
+        return 0, []
+    files = [p for p in d.rglob("*") if p.is_file() or p.is_symlink()]
     # 倒序遍历:子路径排在父路径之后,reverse 后先删内容再删空目录
     for p in sorted(d.rglob("*"), reverse=True):
         if p.is_file() or p.is_symlink():
             p.unlink()
-            n += 1
         elif p.is_dir():
             p.rmdir()
-    return n
+    return len(files), [p.relative_to(d).as_posix() for p in files]
 
 
 def _safe_path(name: str) -> Path:
@@ -46,9 +45,9 @@ def _safe_path(name: str) -> Path:
 
 
 def _safe_under(name: str, base: Path) -> Path:
-    # 校验相对文件名并拼到 base 下:不允许绝对路径和目录穿越
+    # 校验相对文件名并拼到 base 下:不允许绝对路径、盘符相对路径(C:x)和目录穿越
     p = Path(name)
-    if p.is_absolute() or ".." in p.parts or not p.name:
+    if p.is_absolute() or p.drive or p.root or ".." in p.parts or not p.name:
         raise ValueError(
             f"非法文件名 '{name}':只能使用工作区内的相对文件名(如 notes.txt 或 temp/data.md)"
         )
@@ -64,7 +63,7 @@ def _dir_tree(d: Path, label: str) -> str:
         return f"({label}为空)"
     lines = [f"{label}文件:"]
     for p in files:
-        rel = p.relative_to(d)
+        rel = p.relative_to(d).as_posix()
         if p.is_file():
             lines.append(f"- {rel}({p.stat().st_size} 字节)")
         else:
@@ -133,7 +132,7 @@ def import_file(source: str, name: str = "") -> str:
 def list_intermediate() -> str:
     """列出工作区中已保存的全部中间/草稿文件。"""
     d = _drafts_dir()
-    files = sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file())
+    files = sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file())
     if not files:
         return "(工作区为空)"
     return "工作区文件:\n" + "\n".join(f"- {f}" for f in files)
@@ -147,16 +146,20 @@ def list_output() -> str:
 
 @tool
 def clear_cache(include_output: bool = False) -> str:
-    """清空缓存:删除模型草稿区(.offibot/drafts/)的全部中间/草稿文件。
+    """清空缓存:删除模型草稿区(.offibot/drafts/)的全部中间/草稿文件,返回值中列出被删文件清单。
 
     Args:
         include_output: 为 true 时同时清空最终产出目录(.output/)下所有已生成的文档,默认只清草稿区
     """
     drafts = _drafts_dir()
-    lines = [f"已清空草稿区 .offibot/drafts/:{_clear_dir(drafts)} 个文件"]
+    n, names = _clear_dir(drafts)
+    lines = [f"已清空草稿区 .offibot/drafts/:{n} 个文件"]
+    lines += [f"- {x}" for x in names]
     if include_output:
         out = app_output_dir()
-        lines.append(f"已清空产出目录 .output/:{_clear_dir(out)} 个文件")
+        n2, names2 = _clear_dir(out)
+        lines.append(f"已清空产出目录 .output/:{n2} 个文件")
+        lines += [f"- {x}" for x in names2]
     else:
         lines.append("产出目录 .output/ 未改动;其中文件是最终产出,如需一并删除请传 include_output=true")
     return "\n".join(lines)

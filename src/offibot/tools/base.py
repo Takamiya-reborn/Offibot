@@ -37,22 +37,34 @@ def resolve_output(path: str | Path) -> Path:
     return p
 
 
-def resolve_existing(path: str | Path) -> Path:
-    # 已有文件路径:相对路径依次尝试 工作区锚定 → 当前目录 → 产出目录 → 草稿区 → 附件区
+def candidate_paths(path: str | Path) -> list[Path]:
+    # 已有文件的全部候选位置:工作区锚定 → 当前目录 → 按扩展名的产出目录 → 草稿区 → 附件区
+    # (后三处仅裸文件名;resolve_existing 与报错提示共用,保证提示列出的都是真试过的位置)
     p = Path(path)
-    if not p.is_absolute():
-        candidates = [workspace_root() / p, p]
-        if p.parent == Path("."):
-            out_dir = _OUTPUT_DIRS.get(p.suffix.lower())
-            if out_dir:
-                candidates.append(app_output_dir() / out_dir / p)
-            candidates.append(app_work_dir() / "drafts" / p)
-            candidates.append(app_work_dir() / "attachments" / p)
-        for candidate in candidates:
-            if candidate.is_file():
-                return candidate
-        p = candidates[0]  # 都不存在时返回工作区锚定路径,让报错信息指向工作区
-    return p
+    if p.is_absolute():
+        return [p]
+    candidates = [workspace_root() / p, p]
+    if p.parent == Path("."):
+        out_dir = _OUTPUT_DIRS.get(p.suffix.lower())
+        if out_dir:
+            candidates.append(app_output_dir() / out_dir / p)
+        candidates.append(app_work_dir() / "drafts" / p)
+        candidates.append(app_work_dir() / "attachments" / p)
+    seen, result = set(), []
+    for c in candidates:
+        if c not in seen:
+            seen.add(c)
+            result.append(c)
+    return result
+
+
+def resolve_existing(path: str | Path) -> Path:
+    # 已有文件路径:依次尝试候选位置;都不存在时返回第一个候选,让报错信息指向工作区
+    candidates = candidate_paths(path)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
 
 
 _PY_TYPE_TO_JSON = {

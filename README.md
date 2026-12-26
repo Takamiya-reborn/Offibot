@@ -76,7 +76,7 @@ src/offibot/
 │   └── skill.py          # 技能加载器(skills/*.md 的调用接口)
 ├── tools/
 │   ├── base.py           # @tool 装饰器 + 注册表(自动生成 JSON Schema)+ 路径解析
-│   ├── docx_tools.py     # Word 工具(read 含文本框/outline;create 支持 style_spec 与表格属性行)
+│   ├── docx_tools.py     # Word 工具(read 含文本框/outline;copy 复制模板;create 支持 style_spec 与表格属性行;replace/insert/delete 原位编辑保样式)
 │   ├── xlsx_tools.py     # Excel 工具
 │   ├── pptx_tools.py     # PowerPoint 工具
 │   └── workspace_tools.py # 草稿区/附件/产出区工具(import_file/save/read/list/delete/clear_cache)
