@@ -9,6 +9,7 @@ from pathlib import Path
 
 from docx import Document
 from docx.enum.table import WD_ALIGN_VERTICAL
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
@@ -16,7 +17,20 @@ from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
 from offibot.core.config import workspace_root
-from offibot.tools.base import candidate_paths, resolve_existing, resolve_output, tool
+from offibot.tools.base import (
+    candidate_paths,
+    pick_paths,
+    resolve_existing,
+    resolve_image,
+    resolve_output,
+    tool,
+)
+
+_ALIGN_MAP = {
+    "center": WD_ALIGN_PARAGRAPH.CENTER,
+    "left": WD_ALIGN_PARAGRAPH.LEFT,
+    "right": WD_ALIGN_PARAGRAPH.RIGHT,
+}
 
 # 行内格式:**加粗** / *斜体*
 _INLINE_RE = re.compile(r"\*\*(.+?)\*\*|\*(.+?)\*")
@@ -300,16 +314,26 @@ def _apply_style_spec(doc: Document, spec: dict) -> list[str]:
 
 
 @tool
-def docx_read(path: str, max_chars: int = 8000, outline: bool = False) -> str:
+def docx_read(path: str = "", max_chars: int = 8000, outline: bool = False, paths: list[str] | None = None) -> str:
     """读取 Word 文档的文本内容。普通段落原样返回,表格行加 [表格] 前缀,文本框加 [文本框] 前缀;老式兼容副本(mc:Fallback)自动跳过,重复段落会标注。
 
     Args:
         path: 文档路径
-        max_chars: 返回文本的最大字符数
+        max_chars: 每份文档返回文本的最大字符数
         outline: 为 true 时只返回标题树(标题样式段落,按层级缩进),适合先看文档结构
+        paths: 多个文档路径,批量读取;与 path 二选一,批量结果按 ===== 文件名 ===== 分节
     """
-    orig = path
-    path = resolve_existing(path)
+    targets = pick_paths(path, paths)
+    if not targets:
+        return "path 与 paths 至少传一个"
+    results = [_read_one(t, max_chars, outline) for t in targets]
+    if len(results) == 1:
+        return results[0]
+    return "\n\n".join(f"===== {Path(t).name} =====\n{r}" for t, r in zip(targets, results))
+
+
+def _read_one(orig: str, max_chars: int, outline: bool) -> str:
+    path = resolve_existing(orig)
     if not Path(path).is_file():
         # 附件常见误区:客户端附件不会自动进入工作区,把找过的位置列出来帮模型纠正
         tried = "\n".join(f"- {p}" for p in candidate_paths(orig))
@@ -501,7 +525,7 @@ def _enclosing(p_el, tags: tuple[str, ...]):
 
 
 @tool
-def docx_replace(path: str, find: str, replace: str, max_count: int = 0) -> str:
+def docx_replace(path: str = "", find: str = "", replace: str = "", max_count: int = 0, paths: list[str] | None = None) -> str:
     """在 Word 文档中原位替换文本,完整保留原有样式、字体与文本框排版。跨 run 拆分的文本也能命中。更新简历等已有文档时,务必用本工具直接改,不要用 docx_create 重建(重建会丢掉全部版式);段落行数需要增减时配合 docx_insert_after 与 docx_delete,仍在原文档上改。
 
     Args:
@@ -509,8 +533,18 @@ def docx_replace(path: str, find: str, replace: str, max_count: int = 0) -> str:
         find: 要查找的文本,精确匹配区分大小写
         replace: 替换为的文本,传空串表示删除该段文本
         max_count: 最多替换处数,0 表示全部替换
+        paths: 多个文档路径,批量执行同一替换;与 path 二选一
     """
-    path = resolve_existing(path)
+    targets = pick_paths(path, paths)
+    if not targets:
+        return "path 与 paths 至少传一个"
+    if not find:
+        return "find 不能为空"
+    return "\n".join(_replace_one(t, find, replace, max_count) for t in targets)
+
+
+def _replace_one(orig: str, find: str, replace: str, max_count: int) -> str:
+    path = resolve_existing(orig)
     if not Path(path).is_file():
         return f"文件不存在: {path}"
     doc = Document(path)
@@ -526,7 +560,7 @@ def docx_replace(path: str, find: str, replace: str, max_count: int = 0) -> str:
 
 
 @tool
-def docx_delete(path: str, match: str = "", style: str = "", max_count: int = 0) -> str:
+def docx_delete(path: str = "", match: str = "", style: str = "", max_count: int = 0, paths: list[str] | None = None) -> str:
     """按文本或样式删除 Word 文档中的段落(含文本框内),原位删除不影响其余内容与样式。match 与 style 至少传一个;删除后文本框若变空会补一个空段,框体装饰仍在,如需连框一起删请告知用户手动处理。
 
     Args:
@@ -534,10 +568,18 @@ def docx_delete(path: str, match: str = "", style: str = "", max_count: int = 0)
         match: 段落文本包含此子串即删除,精确匹配
         style: 只删样式名为该值的段落(如 Heading 2),可与 match 组合缩小范围
         max_count: 最多删除段落数,0 表示不限制
+        paths: 多个文档路径,批量执行同一删除;与 path 二选一
     """
+    targets = pick_paths(path, paths)
+    if not targets:
+        return "path 与 paths 至少传一个"
     if not match and not style:
         return "match 与 style 至少要传一个,否则会清空整个文档"
-    path = resolve_existing(path)
+    return "\n".join(_delete_one(t, match, style, max_count) for t in targets)
+
+
+def _delete_one(orig: str, match: str, style: str, max_count: int) -> str:
+    path = resolve_existing(orig)
     if not Path(path).is_file():
         return f"文件不存在: {path}"
     doc = Document(path)
@@ -569,7 +611,7 @@ def docx_delete(path: str, match: str = "", style: str = "", max_count: int = 0)
 
 
 @tool
-def docx_insert_after(path: str, after: str, text: str, max_count: int = 1) -> str:
+def docx_insert_after(path: str = "", after: str = "", text: str = "", max_count: int = 1, paths: list[str] | None = None) -> str:
     """在定位段落之后插入新段落,新段落沿用该段落的样式、字体格式与所在容器(正文/表格/文本框)。用于模板文本框内行数不够时加行:典型流程是 docx_copy 复制模板 → docx_replace 替换各段内容 → 行数不足处 docx_insert_after 加行 → 多余行 docx_delete 删除。
 
     Args:
@@ -577,8 +619,16 @@ def docx_insert_after(path: str, after: str, text: str, max_count: int = 1) -> s
         after: 定位文本,段落全文包含此子串即命中(取第一个匹配);新段落插在该段之后
         text: 新段落的文本内容
         max_count: 最多插入处数,默认 1
+        paths: 多个文档路径,批量执行同一插入;与 path 二选一
     """
-    path = resolve_existing(path)
+    targets = pick_paths(path, paths)
+    if not targets:
+        return "path 与 paths 至少传一个"
+    return "\n".join(_insert_after_one(t, after, text, max_count) for t in targets)
+
+
+def _insert_after_one(orig: str, after: str, text: str, max_count: int) -> str:
+    path = resolve_existing(orig)
     if not Path(path).is_file():
         return f"文件不存在: {path}"
     doc = Document(path)
@@ -617,3 +667,147 @@ def docx_insert_after(path: str, after: str, text: str, max_count: int = 1) -> s
     doc.save(path)
     shown = text[:20] + ("…" if len(text) > 20 else "")
     return f"已在 {path} 中插入 {n} 个段落: '{shown}'(沿用定位段落的格式)"
+
+
+def _rewrite_para_text(para, text: str) -> None:
+    # 原位改写段落文本:全部文字写进首个可见 run(沿用其格式),其余 run 清空
+    runs = _visible_runs(para)
+    if runs:
+        runs[0].text = text
+        for r in runs[1:]:
+            r.text = ""
+    else:
+        para.add_run(text)
+
+
+@tool
+def docx_add_image(path: str, image: str, width_cm: float = 0, after: str = "", align: str = "") -> str:
+    """在 Word 文档中插入图片。默认追加到文档末尾;传 after 可插到定位段落之后(新起一段)。
+
+    Args:
+        path: 文档路径
+        image: 图片文件路径(支持 png/jpg/gif/bmp/tiff)
+        width_cm: 图片宽度(cm),0 表示按图片原始尺寸(超宽图片可能溢出页面,建议指定)
+        after: 定位文本,段落全文包含此子串即命中(取第一个匹配);图片插在该段之后,留空则追加到文末
+        align: 图片所在段落对齐方式: center / left / right,留空不改
+    """
+    img, err = resolve_image(image)
+    if err:
+        return err
+    path = resolve_existing(path)
+    if not Path(path).is_file():
+        return f"文件不存在: {path}"
+    width = Cm(width_cm) if width_cm > 0 else None
+    doc = Document(path)
+    anchor = None
+    if after:
+        anchor = next((p for p in _edit_paras(doc) if after in p.text), None)
+        if anchor is None:
+            return f"未找到包含 '{after}' 的段落,未插入。可用 docx_read 确认文档实际文本"
+    # 先在文末建好图片段(图片关系注册在文档 part 上),再整体移动到锚点后
+    para = doc.add_paragraph()
+    para.add_run().add_picture(str(img), width=width)
+    if anchor is not None:
+        anchor._p.addnext(para._p)
+    note = ""
+    if align:
+        if align.lower() in _ALIGN_MAP:
+            para.alignment = _ALIGN_MAP[align.lower()]
+        else:
+            note = f";未知对齐 '{align}'(已忽略),可用 center/left/right"
+    doc.save(path)
+    where = f"插入在 '{after}' 之后" if after else "追加到文档末尾"
+    size = f"宽度 {width_cm}cm" if width_cm > 0 else "原始尺寸"
+    return f"已把 {Path(img).name}({size}){where}写入 {path}{note}"
+
+
+@tool
+def docx_set_cell(path: str, table: int, row: int, col: int, text: str) -> str:
+    """改写 Word 表格中指定单元格的文本,沿用单元格内原有文字格式。行/列/表格编号都从 1 开始;表格顺序即 docx_read 输出中 [表格] 行的出现顺序。单元格内容整体替换(原有文字被覆盖),text 支持 \\n 拆成多段。
+
+    Args:
+        path: 文档路径
+        table: 表格编号,从 1 开始
+        row: 行号,从 1 开始
+        col: 列号,从 1 开始
+        text: 新的单元格文本,\\n 会拆成单元格内的多段
+    """
+    path = resolve_existing(path)
+    if not Path(path).is_file():
+        return f"文件不存在: {path}"
+    doc = Document(path)
+    tables = doc.tables
+    if not 1 <= table <= len(tables):
+        return f"表格编号 {table} 超出范围: 该文档共 {len(tables)} 个表格。可用 docx_read 查看 [表格] 行确认顺序"
+    tb = tables[table - 1]
+    if not 1 <= row <= len(tb.rows):
+        return f"行号 {row} 超出范围: 第 {table} 个表格共 {len(tb.rows)} 行"
+    if not 1 <= col <= len(tb.columns):
+        return f"列号 {col} 超出范围: 第 {table} 个表格共 {len(tb.columns)} 列"
+    cell = tb.cell(row - 1, col - 1)
+    lines = text.split("\n")
+    paras = list(cell.paragraphs)
+    # 段落数对齐行数:不足则克隆末段补(保样式),多余则删
+    while len(paras) < len(lines):
+        clone = copy.deepcopy(paras[-1]._p)
+        paras[-1]._p.addnext(clone)
+        paras.append(Paragraph(clone, None))
+    for extra in paras[len(lines):]:
+        extra._p.getparent().remove(extra._p)
+    for para, line in zip(cell.paragraphs, lines):
+        _rewrite_para_text(para, line)
+    doc.save(path)
+    return f"已写入 {path} 第 {table} 个表格 ({row},{col}): '{text[:30]}'"
+
+
+def _fill_tr(tr_el, cells: list[str]) -> None:
+    # 克隆出的新行:清空全部文本后,依次把 cells 写进各单元格(沿用原格式)
+    for t_el in tr_el.iter(qn("w:t")):
+        t_el.text = ""
+    for c, tc in enumerate(tr_el.findall(qn("w:tc"))):
+        if c >= len(cells):
+            break
+        p_el = tc.find(qn("w:p"))
+        if p_el is not None:
+            _rewrite_para_text(Paragraph(p_el, None), cells[c])
+
+
+@tool
+def docx_table_edit(path: str, table: int = 1, action: str = "add_row", index: int = 0, cells: list[str] | None = None) -> str:
+    """编辑 Word 表格结构:末尾加行、指定位置插行、删行。新行克隆相邻行,沿用其格式。表格编号从 1 开始,同 docx_set_cell。
+
+    Args:
+        path: 文档路径
+        table: 表格编号,从 1 开始
+        action: 操作: add_row(末尾加行) / insert_row(插到第 index 行之前) / delete_row(删除第 index 行)
+        index: insert_row / delete_row 用的行号,从 1 开始
+        cells: add_row / insert_row 时新行各列的文本,缺的列留空;delete_row 时忽略
+    """
+    if action not in ("add_row", "insert_row", "delete_row"):
+        return f"未知操作 '{action}',可用: add_row / insert_row / delete_row"
+    path = resolve_existing(path)
+    if not Path(path).is_file():
+        return f"文件不存在: {path}"
+    doc = Document(path)
+    tables = doc.tables
+    if not 1 <= table <= len(tables):
+        return f"表格编号 {table} 超出范围: 该文档共 {len(tables)} 个表格"
+    trs = tables[table - 1]._tbl.tr_lst
+    if action in ("insert_row", "delete_row") and not 1 <= index <= len(trs):
+        return f"行号 {index} 超出范围: 第 {table} 个表格共 {len(trs)} 行"
+    if action == "add_row":
+        new_tr = copy.deepcopy(trs[-1])
+        _fill_tr(new_tr, cells or [])
+        trs[-1].addnext(new_tr)
+        doc.save(path)
+        return f"已在 {path} 第 {table} 个表格末尾加行"
+    if action == "insert_row":
+        new_tr = copy.deepcopy(trs[index - 1])
+        _fill_tr(new_tr, cells or [])
+        trs[index - 1].addprevious(new_tr)
+        doc.save(path)
+        return f"已在 {path} 第 {table} 个表格第 {index} 行前插入一行"
+    el = trs[index - 1]
+    el.getparent().remove(el)
+    doc.save(path)
+    return f"已删除 {path} 第 {table} 个表格第 {index} 行"

@@ -67,6 +67,28 @@ def resolve_existing(path: str | Path) -> Path:
     return candidates[0]
 
 
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tiff", ".tif"}
+
+
+def pick_paths(path: str = "", paths: list[str] | None = None) -> list[str] | None:
+    # path/paths 参数归一:paths 批量,path 单个;两者都缺返回 None(由调用方报错)
+    if paths:
+        return list(paths)
+    if path:
+        return [path]
+    return None
+
+
+def resolve_image(path: str | Path) -> tuple[Path, str]:
+    # 解析图片路径并检查格式:返回(实际路径, 错误信息);成功时错误信息为空串
+    p = resolve_existing(path)
+    if not p.is_file():
+        return p, f"图片不存在: {p}\n提示: 附件请先 import_file 导入工作区"
+    if p.suffix.lower() not in _IMAGE_EXTS:
+        return p, f"不支持的图片格式 '{p.suffix}',可用: png/jpg/jpeg/gif/bmp/tiff"
+    return p, ""
+
+
 _PY_TYPE_TO_JSON = {
     str: "string",
     int: "integer",
