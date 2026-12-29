@@ -145,6 +145,39 @@ def list_output() -> str:
 
 
 @tool
+def list_workspace(subdir: str = "") -> str:
+    """列出工作区根目录(用户放置模板、素材等文件的地方)下的文件与子目录,每次列一层;需要用户文件但不知道文件名时先用本工具查看,不要反问用户。
+
+    Args:
+        subdir: 要列出的子目录相对路径,默认列出工作区根目录
+    """
+    base = workspace_root()
+    if subdir.strip():
+        try:
+            d = _safe_under(subdir.strip(), base)
+        except ValueError as e:
+            return str(e)
+        at_root = False
+    else:
+        d, at_root = base, True
+    if not d.is_dir():
+        return f"目录不存在: {d}"
+    # 内部目录有各自的查看工具,列出来只会干扰模型
+    entries = sorted(p for p in d.iterdir() if p.name not in (".output", ".offibot"))
+    if not entries:
+        return f"(目录为空: {d})"
+    lines = [f"目录 {d} 下:"]
+    for p in entries:
+        if p.is_dir():
+            lines.append(f"- {p.name}/")
+        else:
+            lines.append(f"- {p.name}({p.stat().st_size} 字节)")
+    if at_root:
+        lines.append("(.output/ 与 .offibot/ 为内部目录,已略;分别用 list_output / list_intermediate 查看)")
+    return "\n".join(lines)
+
+
+@tool
 def clear_cache(include_output: bool = False) -> str:
     """清空缓存:删除模型草稿区(.offibot/drafts/)的全部中间/草稿文件,返回值中列出被删文件清单。
 
@@ -208,7 +241,7 @@ def delete_file(name: str, area: str = "drafts", recursive: bool = False) -> str
 
 @tool
 def get_workspace_path() -> str:
-    """获取当前工作区根目录的绝对路径。生成的文档在根目录的 .output/ 下,草稿在 .offibot/drafts/ 下。
+    """获取当前工作区根目录的绝对路径。生成的文档在根目录的 .output/ 下,草稿在 .offibot/drafts/ 下;想看目录里有哪些文件用 list_workspace。
 
     Args:
         (无参数)

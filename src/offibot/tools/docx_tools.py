@@ -341,7 +341,7 @@ def _read_one(orig: str, max_chars: int, outline: bool) -> str:
             f"文件不存在: {path}\n已尝试以下位置:\n{tried}\n"
             "提示: 已放入 .offibot/attachments/ 的附件用文件名即可直接读取;"
             "其他位置的附件不会自动进入工作区,请先用 import_file 导入,"
-            f"或用 get_workspace_path 查看工作区根目录(当前: {workspace_root()})"
+            f"或用 list_workspace 查看工作区根目录(当前: {workspace_root()})下已有哪些文件"
         )
     doc = Document(path)
     if outline:
