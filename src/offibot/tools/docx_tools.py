@@ -43,6 +43,40 @@ _TABLE_ATTR_RE = re.compile(r"^\{:\s*(.+?)\s*\}$")
 # mc:AlternateContent 的 fallback 分支标签(老版 VML 兼容副本),python-docx nsmap 不一定带 mc,直接用 URI
 _MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
 _TWIPS_PER_CM = 567
+# OLE2 复合文档魔数:老式 .doc(Word 97-2003 二进制)以此开头
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def _load_doc(path) -> Document | str:
+    # 打开文档;失败时返回可读诊断(而非 traceback),让模型一次找对路,不再反复试错
+    try:
+        return Document(path)
+    except Exception as e:
+        return _open_error(Path(path), e)
+
+
+def _open_error(path: Path, e: Exception) -> str:
+    # 按文件头识别真实格式,给出指向下一步工具的诊断
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+        if head.startswith(_OLE2_MAGIC):
+            return (
+                f"'{path.name}' 是老式 .doc 二进制格式(Word 97-2003),python-docx 读不了;"
+                "请先调用 docx_convert 把它转成 .docx,再对转换后的文件操作"
+            )
+        if head.startswith(b"PK\x03\x04"):
+            import zipfile
+
+            names = zipfile.ZipFile(path).namelist()
+            if not any(n.startswith("word/") for n in names):
+                return (
+                    f"'{path.name}' 是 zip 包但没有 word/ 文档部件,不是可用的 .docx,包含: {', '.join(names[:8])}。"
+                    "它多半是主题/模板碎片而非文档,没有正文内容,请向用户确认正确的模板文件"
+                )
+        return f"无法作为 .docx 打开 '{path.name}': {e}"
+    except Exception:
+        return f"无法作为 .docx 打开 '{path.name}': {e}"
 
 
 def _in_fallback(el) -> bool:
@@ -343,7 +377,10 @@ def _read_one(orig: str, max_chars: int, outline: bool) -> str:
             "其他位置的附件不会自动进入工作区,请先用 import_file 导入,"
             f"或用 list_workspace 查看工作区根目录(当前: {workspace_root()})下已有哪些文件"
         )
-    doc = Document(path)
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    doc = loaded
     if outline:
         lines: list[str] = []
         for para in doc.paragraphs:
@@ -391,9 +428,52 @@ def docx_copy(source: str, path: str) -> str:
     src = resolve_existing(source)
     if not Path(src).is_file():
         return f"文件不存在: {src}\n提示: 已放入 .offibot/attachments/ 的附件用文件名即可,其他位置请先 import_file"
+    if Path(src).suffix.lower() == ".doc":
+        return (
+            f"'{src.name}' 是老式 .doc 格式,复制了也无法解析。请先调用 docx_convert 转成 .docx,"
+            "再对转换后的文件 docx_copy + 原位编辑"
+        )
     dst = resolve_output(path)
     shutil.copyfile(src, dst)
     return f"已复制 {Path(src).resolve()} → {Path(dst).resolve()}\n接下来用 docx_read 看副本内容,再用 docx_replace/docx_insert_after/docx_delete 在副本上原位修改"
+
+
+@tool
+def docx_convert(source: str, path: str = "") -> str:
+    """把老式 .doc(Word 97-2003 二进制格式)转换成 .docx,供其他 docx_* 工具读写。学校/单位下发的 .doc 模板先用本工具转换,再走 docx_copy 复制 + 原位编辑的流程。转换通过本机 Microsoft Word(COM)完成,转换前后内容与格式保持一致。
+
+    Args:
+        source: .doc 文件路径,已放入 .offibot/attachments/ 的附件用文件名即可
+        path: 输出 .docx 路径;留空时转换件存在源文件旁边(同主名),相对路径锚定到工作区
+    """
+    src = resolve_existing(source)
+    if not Path(src).is_file():
+        return f"文件不存在: {src}\n提示: 已放入 .offibot/attachments/ 的附件用文件名即可,其他位置请先 import_file"
+    if Path(src).suffix.lower() != ".doc":
+        return f"'{src.name}' 的扩展名是 {src.suffix or '(无)'},不是 .doc;.docx 无需转换,直接用 docx_read 读取即可"
+    dst = resolve_output(path) if path else src.with_suffix(".docx")
+    try:
+        import win32com.client
+    except ImportError:
+        return ".doc 转换需要 pywin32(当前环境缺失),请让用户在 Word 里手动另存为 .docx 后 import_file 导入"
+    word = doc = None
+    try:
+        # DispatchEx 起独立 Word 进程,避免占用宿主已开的实例;前台不可见、不弹对话框
+        word = win32com.client.DispatchEx("Word.Application")
+        word.Visible = False
+        word.DisplayAlerts = 0
+        doc = word.Documents.Open(str(Path(src).resolve()), ReadOnly=True)
+        doc.SaveAs2(str(Path(dst).resolve()), FileFormat=16)  # 16 = wdFormatXMLDocument
+    except Exception as e:
+        return f".doc 转换失败: {e}\n提示: 需要本机装有 Microsoft Word;也可让用户在 Word 里手动另存为 .docx 后 import_file 导入"
+    finally:
+        if doc is not None:
+            doc.Close(False)
+        if word is not None:
+            word.Quit()
+    if not Path(dst).is_file():
+        return f".doc 转换异常: Word 未报错但输出文件不存在({dst}),请让用户手动另存为 .docx"
+    return f"已转换 {Path(src).name} → {Path(dst).resolve()}\n接下来 docx_read 看内容;要基于它产出新文档,先 docx_copy 复制转换件,再在副本上原位编辑,不要用 docx_create 重建"
 
 
 @tool
@@ -438,7 +518,10 @@ def docx_append(path: str, text: str, style: str = "") -> str:
         style: 指定时整段用该样式写入(如 Heading 1、List Bullet),不再解析 Markdown;内容中的 #、- 等标记前缀会被剥掉
     """
     path = resolve_existing(path)
-    doc = Document(path)
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    doc = loaded
     if style:
         # 指定样式时剥掉 markdown 标记前缀,避免"## 教育背景"原样写进标题
         stripped = text.strip()
@@ -547,7 +630,10 @@ def _replace_one(orig: str, find: str, replace: str, max_count: int) -> str:
     path = resolve_existing(orig)
     if not Path(path).is_file():
         return f"文件不存在: {path}"
-    doc = Document(path)
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    doc = loaded
     n = 0
     for para in _edit_paras(doc):
         if max_count > 0 and n >= max_count:
@@ -582,7 +668,10 @@ def _delete_one(orig: str, match: str, style: str, max_count: int) -> str:
     path = resolve_existing(orig)
     if not Path(path).is_file():
         return f"文件不存在: {path}"
-    doc = Document(path)
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    doc = loaded
     targets = []
     for para in _edit_paras(doc):
         text = para.text.strip()
@@ -631,7 +720,10 @@ def _insert_after_one(orig: str, after: str, text: str, max_count: int) -> str:
     path = resolve_existing(orig)
     if not Path(path).is_file():
         return f"文件不存在: {path}"
-    doc = Document(path)
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    doc = loaded
     n = 0
     for para in _edit_paras(doc):
         if n >= max_count:
@@ -698,7 +790,10 @@ def docx_add_image(path: str, image: str, width_cm: float = 0, after: str = "", 
     if not Path(path).is_file():
         return f"文件不存在: {path}"
     width = Cm(width_cm) if width_cm > 0 else None
-    doc = Document(path)
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    doc = loaded
     anchor = None
     if after:
         anchor = next((p for p in _edit_paras(doc) if after in p.text), None)
@@ -735,7 +830,10 @@ def docx_set_cell(path: str, table: int, row: int, col: int, text: str) -> str:
     path = resolve_existing(path)
     if not Path(path).is_file():
         return f"文件不存在: {path}"
-    doc = Document(path)
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    doc = loaded
     tables = doc.tables
     if not 1 <= table <= len(tables):
         return f"表格编号 {table} 超出范围: 该文档共 {len(tables)} 个表格。可用 docx_read 查看 [表格] 行确认顺序"
@@ -788,7 +886,10 @@ def docx_table_edit(path: str, table: int = 1, action: str = "add_row", index: i
     path = resolve_existing(path)
     if not Path(path).is_file():
         return f"文件不存在: {path}"
-    doc = Document(path)
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    doc = loaded
     tables = doc.tables
     if not 1 <= table <= len(tables):
         return f"表格编号 {table} 超出范围: 该文档共 {len(tables)} 个表格"
