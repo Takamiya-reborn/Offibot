@@ -47,7 +47,7 @@ def pptx_create(path: str, title: str) -> str:
 
 @tool
 def pptx_add_slide(path: str, title: str, content: list[str]) -> str:
-    """向演示文稿追加一页,包含标题和若干条要点。
+    """向演示文稿追加一页,包含标题和若干条要点。撰写标题与要点文字前,先调用 load_skill 加载 natural-writing 技能。
 
     Args:
         path: 演示文稿路径
@@ -70,7 +70,7 @@ def pptx_add_slide(path: str, title: str, content: list[str]) -> str:
 
 @tool
 def pptx_set_slide(path: str, slide: int, title: str = "", content: list[str] | None = None) -> str:
-    """修改演示文稿指定页的文字(页码从 1 开始,顺序同 pptx_read 输出)。title 改标题占位符,content 整页替换正文占位符的要点。只改其一时另一个留空。
+    """修改演示文稿指定页的文字(页码从 1 开始,顺序同 pptx_read 输出)。title 改标题占位符,content 整页替换正文占位符的要点。只改其一时另一个留空。撰写成段的正文文字前,先调用 load_skill 加载 natural-writing 技能。
 
     Args:
         path: 演示文稿路径

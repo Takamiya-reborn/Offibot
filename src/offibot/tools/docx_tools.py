@@ -625,7 +625,7 @@ def docx_create(
     paragraphs: list[str] | None = None,
     style_spec: dict | None = None,
 ) -> str:
-    """创建新的 Word 文档。段落支持 Markdown 语法:# ~ ###### 标题、- 或 1. 列表、**加粗**、*斜体*、| a | b | 表格、> 引用;表格后可跟属性行 {: border=none widths=3,1,2 valign=center cell_margin=0.05}。简历等排版敏感的文档务必传 style_spec,否则 Word 默认样式的蓝色标题和段后距会让版面失控。若用户提供了模板文件(设计含文本框/图形的),不要用本工具重建:先 docx_copy 复制模板,再在副本上原位编辑,否则模板设计会全部丢失。
+    """创建新的 Word 文档。段落支持 Markdown 语法:# ~ ###### 标题、- 或 1. 列表、**加粗**、*斜体*、| a | b | 表格、> 引用;表格后可跟属性行 {: border=none widths=3,1,2 valign=center cell_margin=0.05}。简历等排版敏感的文档务必传 style_spec,否则 Word 默认样式的蓝色标题和段后距会让版面失控。若用户提供了模板文件(设计含文本框/图形的),不要用本工具重建:先 docx_copy 复制模板,再在副本上原位编辑,否则模板设计会全部丢失。撰写正文文字前,先调用 load_skill 加载 natural-writing 技能,按其规范行文后再传入 paragraphs。
 
     Args:
         path: 输出文档路径(.docx)
@@ -655,7 +655,7 @@ def docx_create(
 
 @tool
 def docx_append(path: str, text: str, style: str = "") -> str:
-    """向已有 Word 文档追加内容。支持与 docx_create 相同的 Markdown 语法,多行文本会解析成多个块。
+    """向已有 Word 文档追加内容。支持与 docx_create 相同的 Markdown 语法,多行文本会解析成多个块。撰写正文文字前,先调用 load_skill 加载 natural-writing 技能。
 
     Args:
         path: 文档路径
@@ -898,7 +898,7 @@ def docx_replace(
     max_count: int = 0,
     paths: list[str] | None = None,
 ) -> str:
-    """在 Word 文档中原位替换文本,完整保留原有样式、字体与文本框排版。跨 run 拆分的文本也能命中。原文字若带模板提示用的黄色高亮/底纹,替换后的新文字会自动清除这些提示样式;新文字所在 run 缺显式字体/字号时自动从上下文借用。更新简历等已有文档时,务必用本工具直接改,不要用 docx_create 重建(重建会丢掉全部版式);段落行数需要增减时配合 docx_insert_after 与 docx_delete,仍在原文档上改。
+    """在 Word 文档中原位替换文本,完整保留原有样式、字体与文本框排版。跨 run 拆分的文本也能命中。撰写较长的替换文字(成句成段的正文)前,先调用 load_skill 加载 natural-writing 技能。原文字若带模板提示用的黄色高亮/底纹,替换后的新文字会自动清除这些提示样式;新文字所在 run 缺显式字体/字号时自动从上下文借用。更新简历等已有文档时,务必用本工具直接改,不要用 docx_create 重建(重建会丢掉全部版式);段落行数需要增减时配合 docx_insert_after 与 docx_delete,仍在原文档上改。
 
     Args:
         path: 文档路径
