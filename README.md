@@ -1,22 +1,28 @@
 # Offibot
 
-Office MCP 服务器:把 Word / Excel / PowerPoint 文件操作以 MCP 工具暴露,接入 CherryStudio、Claude Desktop 等任意支持 MCP 的客户端。LLM 由宿主提供,Offibot 只负责文件操作。
+[drpaper](https://github.com/Takamiya-reborn/DrPaper) 工具组的附属 Office 操作工具:把 Word / Excel / PowerPoint 文件操作以 MCP 工具暴露,注册名 `@drpaper/offibot`。与主服务 `@drpaper/master` 接入同一个 MCP 宿主,编排和 LLM 都由宿主提供——对话里完成检索、起草后,把 DrPaper 的交接物(全文 Markdown、文献列表、PPT 大纲)交给 Offibot 的工具排版成 docx / xlsx / pptx。同样兼容任意 MCP 客户端独立使用。
+
+## 注册名
+
+MCP 服务注册名统一为 `@drpaper/offibot`,沿用 DrPaper 工具组的 `@drpaper/*` 注册约定。
 
 ## 接入
 
 打包:`.\build.ps1` → `dist/offibot.exe`(打包配置在 [package.spec](package.spec),内置技能随包打入)。
 
+`dist/offibot.exe` 是一个 stdio MCP 服务器;`@drpaper/master` 的接入配置见 [DrPaper 仓库](https://github.com/Takamiya-reborn/DrPaper)。宿主客户端配置示例:
+
 ```json
 {
   "mcpServers": {
-    "@offibot/office": {
+    "@drpaper/offibot": {
       "command": "<offibot.exe 的路径>"
     }
   }
 }
 ```
 
-JSON 中路径写 `/` 或转义的 `\\`。统一用打包版:客户端只配上面这一个入口,改了 `src/` 代码后先重新打包再重启客户端,exe 里才是最新工具。
+JSON 中路径写 `/` 或转义的 `\\`。统一用打包版:客户端只配上面这一个入口,改了 `src/` 代码后先重新打包再重启,exe 里才是最新工具。
 
 ## 工作目录
 

@@ -1,7 +1,7 @@
 [project]
 name = "offibot"
 version = "0.1.0"
-description = "MCP server exposing Word / Excel / PowerPoint tools for Office AI assistants"
+description = "drpaper's companion Office tool: MCP server exposing Word / Excel / PowerPoint operations"
 readme = "README.md"
 authors = [
     { name = "Takamiya-reborn", email = "2196733767@qq.com" }
