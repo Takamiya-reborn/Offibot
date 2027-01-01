@@ -43,3 +43,7 @@ npx @modelcontextprotocol/inspector uv run offibot   # MCP Inspector 调试
 
 - 新工具:在 `src/offibot/tools/` 用 `@tool` 装饰函数(类型注解 + docstring 自动生成 JSON Schema,docstring 首行 = 工具描述,`Args:` 段 = 参数说明),在 `tools/__init__.py` import 即注册
 - 新技能:内置放 `src/offibot/assets/skills/`,或工作目录 `skills/`;`.md` 文件用 frontmatter 写 `name` / `description`,缺省取文件名和正文首行
+
+## 脚手架维护
+
+本仓由 [DrPaperSeed](https://github.com/Takamiya-reborn/DrPaperSeed) 模板生成（见根目录 `.copier-answers.yml`）。模板升级后在仓库根目录运行 `uvx copier update`；冲突取舍：打包层（pyproject / build.ps1 / package.spec / .gitignore）采纳模板，业务代码层保留现状。

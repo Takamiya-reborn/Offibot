@@ -1,28 +1,35 @@
-# -*- mode: python ; coding: utf-8 -*-
-# PyInstaller 打包配置:产物为 dist/offibot.exe(单文件)
-# 执行:uv run python -m PyInstaller package.spec --noconfirm
+# PyInstaller 打包配置（单 exe 发布）：`.\build.ps1` 或 `uv run python -m PyInstaller package.spec --noconfirm`
+# onefile 模式：全部依赖打进 dist/offibot.exe，用户拿到单个文件即用；
+# 代价是每次启动要解压到临时目录，冷启动比目录模式慢数秒。
+import os
 
-from PyInstaller.utils.hooks import collect_data_files
+ROOT = os.path.abspath(SPECPATH)
 
-# 把包内 assets/(技能 md)一起打进 exe
-datas = collect_data_files("offibot")
+datas = [
+    # ↓↓↓ 项目专属资产：需要打进 exe 的数据文件/目录加在这里，没有可留空列表 ↓↓↓
+    # 内置技能文档，运行时由 SkillLoader 按路径读取
+    (os.path.join(ROOT, "src", "offibot", "assets"), "offibot/assets"),
+    # ↑↑↑ 项目专属资产 ↑↑↑
+]
+
+hiddenimports = []
 
 a = Analysis(
-    ["offibot_entry.py"],
-    pathex=[],
+    [os.path.join(ROOT, "src", "offibot", "__main__.py")],
+    pathex=[os.path.join(ROOT, "src")],
     binaries=[],
     datas=datas,
-    hiddenimports=[],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[],
     noarchive=False,
-    optimize=0,
 )
 
-pyz = PYZ(a.pure)
+pyz = PYZ(a.pure, a.zipped_data)
 
+# onefile：binaries/datas 全部并入 EXE，不产生 COLLECT 目录
 exe = EXE(
     pyz,
     a.scripts,
@@ -34,13 +41,6 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    upx_exclude=[],
-    runtime_tmpdir=None,
-    console=True,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
+    console=True,  # stdio MCP 服务器，需要保留控制台句柄
     icon=None,
 )
