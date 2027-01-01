@@ -530,7 +530,8 @@ def _read_one(orig: str, max_chars: int, outline: bool) -> str:
     for table in doc.tables:
         for row in table.rows:
             cells = []
-            for cell in row.cells:
+            # 合并单元格会按网格列重复返回同一格,去重后再输出,避免整行文字重复 N 倍
+            for cell in _row_cells_unique(row):
                 t = cell.text.strip()
                 cells.append(
                     ("[高亮] " + t)
