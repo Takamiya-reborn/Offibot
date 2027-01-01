@@ -35,6 +35,60 @@ _ALIGN_MAP = {
     "right": WD_ALIGN_PARAGRAPH.RIGHT,
 }
 
+
+def _word_user_name() -> str:
+    # 当前用户名:优先 Word 注册名(注册表 UserInfo,与 Word 写"最后一次保存者"同源),取不到回退 git user.name
+    try:
+        import winreg
+        # 新版 Office 的用户名在无版本号键(Office\Common\UserInfo),老版本在 16.0/15.0 下
+        for sub in (
+            r"Software\Microsoft\Office\Common\UserInfo",
+            r"Software\Microsoft\Office\16.0\Common\UserInfo",
+            r"Software\Microsoft\Office\15.0\Common\UserInfo",
+        ):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub) as key:
+                    raw, _typ = winreg.QueryValueEx(key, "UserName")
+            except OSError:
+                continue
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-16-le", "ignore").rstrip("\x00")
+            if str(raw).strip():
+                return str(raw).strip()
+    except Exception:
+        pass
+    try:
+        import subprocess
+        out = subprocess.run(
+            ["git", "config", "user.name"], capture_output=True, text=True, timeout=5, check=False
+        )
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _stamp_user_meta(path, user: str) -> bool:
+    # 只改写 docProps/core.xml 的作者与最后保存者,其余部件字节级保留,复制件仍算"原样复制"
+    import zipfile
+    from xml.sax.saxutils import escape
+    try:
+        with zipfile.ZipFile(path) as zin:
+            names = zin.namelist()
+            if "docProps/core.xml" not in names:
+                return False
+            items = {n: zin.read(n) for n in names}
+        core = items["docProps/core.xml"].decode("utf-8")
+        core = re.sub(r"<dc:creator(?:/>|>.*?</dc:creator>)", f"<dc:creator>{escape(user)}</dc:creator>", core, flags=re.S)
+        core = re.sub(r"<cp:lastModifiedBy(?:/>|>.*?</cp:lastModifiedBy>)", f"<cp:lastModifiedBy>{escape(user)}</cp:lastModifiedBy>", core, flags=re.S)
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zout:
+            for n, data in items.items():
+                zout.writestr(n, core.encode("utf-8") if n == "docProps/core.xml" else data)
+        return True
+    except Exception:
+        return False
+
 # 行内格式:**加粗** / *斜体*
 _INLINE_RE = re.compile(r"\*\*(.+?)\*\*|\*(.+?)\*")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$")
@@ -579,7 +633,12 @@ def docx_copy(source: str, path: str) -> str:
         )
     dst = resolve_output(path)
     shutil.copyfile(src, dst)
-    return f"已复制 {Path(src).resolve()} → {Path(dst).resolve()}\n接下来用 docx_read 看副本内容,再用 docx_replace/docx_insert_after/docx_delete 在副本上原位修改"
+    note = ""
+    user = _word_user_name()
+    if user and _stamp_user_meta(dst, user):
+        # 模板作者(如 Administrator)不应留在交付文档里
+        note = f"\n文档元数据作者已标为 {user}"
+    return f"已复制 {Path(src).resolve()} → {Path(dst).resolve()}{note}\n接下来用 docx_read 看副本内容,再用 docx_replace/docx_insert_after/docx_delete 在副本上原位修改"
 
 
 @tool
@@ -648,6 +707,12 @@ def docx_create(
         _strip_numpr(para)
     # 拼成一个整体再解析:模型可能把表格各行拆成多个列表项传进来
     _add_markdown(doc, "\n".join(paragraphs or []))
+    user = _word_user_name()
+    if user:
+        # 不留 python-docx 默认作者
+        cp = doc.core_properties
+        cp.author = user
+        cp.last_modified_by = user
     doc.save(path)
     result = f"已创建 {Path(path).resolve()}"
     if warns:
