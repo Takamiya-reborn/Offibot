@@ -16,20 +16,7 @@ Office MCP 服务器:把 Word / Excel / PowerPoint 文件操作以 MCP 工具暴
 }
 ```
 
-开发调试用源码启动,不打包:
-
-```json
-{
-  "mcpServers": {
-    "@offibot/office-dev": {
-      "command": "uv",
-      "args": ["--directory", "<项目路径>", "run", "offibot"]
-    }
-  }
-}
-```
-
-JSON 中路径写 `/` 或转义的 `\\`。
+JSON 中路径写 `/` 或转义的 `\\`。统一用打包版:客户端只配上面这一个入口,改了 `src/` 代码后先重新打包再重启客户端,exe 里才是最新工具。
 
 ## 工作目录
 
