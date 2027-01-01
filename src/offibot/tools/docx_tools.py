@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import difflib
 import re
 import shutil
 from collections import Counter
@@ -1340,33 +1341,42 @@ def docx_add_image(
     return f"已把 {Path(img).name}({size}){where}写入 {path}{note}"
 
 
-@tool
-def docx_set_cell(path: str, table: int, row: int, col: int, text: str) -> str:
-    """改写 Word 表格中指定单元格的文本,沿用单元格内原有文字格式(原文字的黄色高亮提示样式会被清除)。行/列/表格编号都从 1 开始;表格顺序即 docx_read 输出中 [表格] 行的出现顺序。单元格内容整体替换(原有文字被覆盖),text 支持 \\n 拆成多段。
+def _row_cells_unique(row) -> list:
+    # 一行内的去重单元格(横向合并的格子会按网格列重复返回同一 tc)
+    seen: set = set()
+    out = []
+    for c in row.cells:
+        if c._tc in seen:
+            continue
+        seen.add(c._tc)
+        out.append(c)
+    return out
 
-    Args:
-        path: 文档路径
-        table: 表格编号,从 1 开始
-        row: 行号,从 1 开始
-        col: 列号,从 1 开始
-        text: 新的单元格文本,\\n 会拆成单元格内的多段
-    """
-    path = resolve_existing(path)
-    if not Path(path).is_file():
-        return f"文件不存在: {path}"
-    loaded = _load_doc(path)
-    if isinstance(loaded, str):
-        return loaded
-    doc = loaded
-    tables = doc.tables
-    if not 1 <= table <= len(tables):
-        return f"表格编号 {table} 超出范围: 该文档共 {len(tables)} 个表格。可用 docx_read 查看 [表格] 行确认顺序"
-    tb = tables[table - 1]
-    if not 1 <= row <= len(tb.rows):
-        return f"行号 {row} 超出范围: 第 {table} 个表格共 {len(tb.rows)} 行"
-    if not 1 <= col <= len(tb.columns):
-        return f"列号 {col} 超出范围: 第 {table} 个表格共 {len(tb.columns)} 列"
-    cell = tb.cell(row - 1, col - 1)
+
+def _labeled_target_cell(doc, label: str):
+    # 按标签定位待填单元格:文本等于或以标签开头的第一个格,写入处为其右侧相邻格
+    # 返回 (cell, 错误信息)
+    key = label.strip()
+    for tb in doc.tables:
+        for row in tb.rows:
+            cells = _row_cells_unique(row)
+            for i, c in enumerate(cells):
+                t = c.text.strip()
+                if t == key or t.startswith(key):
+                    if i + 1 < len(cells):
+                        return cells[i + 1], ""
+                    return None, (
+                        f"标签 '{label}' 所在行没有后续单元格——内容通常写在同格标签下方,"
+                        "请改用 docx_replace 定位正文修改"
+                    )
+    return None, (
+        f"未找到标签为 '{label}' 的单元格;用 docx_read 查看 [表格] 行核对标签文字,"
+        "或改用 docx_set_cell 的 table/row/col 定位"
+    )
+
+
+def _write_cell(cell, text: str, doc) -> tuple[bool, bool, bool]:
+    # 单元格整体写入:放宽固定行高 + 文本按行拆段改写;返回(是否放宽行高, 是否清提示样式, 是否补借字体)
     unclipped = _unclip_row_height(cell._tc)
     cleaned = fontfixed = False
     lines = text.split("\n")
@@ -1381,13 +1391,91 @@ def docx_set_cell(path: str, table: int, row: int, col: int, text: str) -> str:
     for para, line in zip(cell.paragraphs, lines):
         c, f = _rewrite_para_text(para, line, doc)
         cleaned, fontfixed = cleaned or c, fontfixed or f
+    return unclipped, cleaned, fontfixed
+
+
+@tool
+def docx_set_cell(path: str, text: str, table: int = 0, row: int = 0, col: int = 0, label: str = "") -> str:
+    """改写 Word 表格中指定单元格的文本,沿用单元格内原有文字格式(原文字的黄色高亮提示样式会被清除)。定位方式二选一:传 label 按标签定位,写入该标签右侧相邻单元格(表单表头最方便,合并单元格按可视位置算);或同时传 table/row/col(编号从 1 开始,表格顺序即 docx_read 输出中 [表格] 行的出现顺序)。单元格内容整体替换(原有文字被覆盖),text 支持 \\n 拆成多段。
+
+    Args:
+        path: 文档路径
+        text: 新的单元格文本,\\n 会拆成单元格内的多段
+        table: 表格编号,从 1 开始
+        row: 行号,从 1 开始
+        col: 列号,从 1 开始
+        label: 按标签定位:文本等于或以此开头的单元格(取第一个匹配),写入其右侧相邻格
+    """
+    path = resolve_existing(path)
+    if not Path(path).is_file():
+        return f"文件不存在: {path}"
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    doc = loaded
+    if label:
+        cell, err = _labeled_target_cell(doc, label)
+        if err:
+            return err
+        where = f"标签 '{label}' 右侧"
+    else:
+        if not (table and row and col):
+            return "定位方式二选一: 传 label,或同时传 table / row / col"
+        tables = doc.tables
+        if not 1 <= table <= len(tables):
+            return f"表格编号 {table} 超出范围: 该文档共 {len(tables)} 个表格。可用 docx_read 查看 [表格] 行确认顺序"
+        tb = tables[table - 1]
+        if not 1 <= row <= len(tb.rows):
+            return f"行号 {row} 超出范围: 第 {table} 个表格共 {len(tb.rows)} 行"
+        if not 1 <= col <= len(tb.columns):
+            return f"列号 {col} 超出范围: 第 {table} 个表格共 {len(tb.columns)} 列"
+        cell = tb.cell(row - 1, col - 1)
+        where = f"({row},{col})"
+    unclipped, cleaned, fontfixed = _write_cell(cell, text, doc)
     doc.save(path)
     note = _UNCLIP_NOTE if unclipped else ""
     if cleaned:
         note += _HINT_STYLE_NOTE
     if fontfixed:
         note += _FONT_FIX_NOTE
-    return f"已写入 {path} 第 {table} 个表格 ({row},{col}): '{text[:30]}'{note}"
+    return f"已写入 {path} {where}: '{text[:30]}'{note}"
+
+
+@tool
+def docx_form_fill(path: str, fields: dict[str, str]) -> str:
+    """按标签批量填写 Word 表单:fields 的键是标签单元格文字(如"学生姓名""学号"),值写入该标签右侧的相邻单元格,一次调用填完表头,合并单元格按可视位置定位。返回逐项结果,某项失败不影响其他项;失败的标签用 docx_read 查看 [表格] 行核对文字。标签独占一行、内容写在同格下方的大段正文不适用本工具,请用 docx_replace。
+
+    Args:
+        path: 文档路径
+        fields: 标签 → 要写入的文本,如 {"学生姓名": "张三", "学号": "20210101"}
+    """
+    if not fields:
+        return "fields 为空: 至少给一个 标签 → 文本 映射"
+    path = resolve_existing(path)
+    if not Path(path).is_file():
+        return f"文件不存在: {path}"
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    doc = loaded
+    lines = []
+    done = 0
+    for label, value in fields.items():
+        cell, err = _labeled_target_cell(doc, str(label))
+        if err:
+            lines.append(f"- {label}: 未填写 —— {err}")
+            continue
+        unclipped, cleaned, fontfixed = _write_cell(cell, str(value), doc)
+        done += 1
+        note = _UNCLIP_NOTE if unclipped else ""
+        if cleaned:
+            note += _HINT_STYLE_NOTE
+        if fontfixed:
+            note += _FONT_FIX_NOTE
+        lines.append(f"- {label} → '{str(value)[:20]}': 已写入{note}")
+    if done:
+        doc.save(path)
+    return f"表单填写完成 {done}/{len(fields)}:\n" + "\n".join(lines)
 
 
 def _fill_tr(tr_el, cells: list[str], doc) -> tuple[bool, bool, bool]:
@@ -1465,3 +1553,392 @@ def docx_table_edit(
     el.getparent().remove(el)
     doc.save(path)
     return f"已删除 {path} 第 {table} 个表格第 {index} 行"
+
+
+# ---- 校验与整理:docx_check / docx_refs / docx_fields / docx_page_setup / docx_diff ----
+
+_CITE_RE = re.compile(r"\[(\d+)\]")
+_REF_ENTRY_RE = re.compile(r"^\[(\d+)\]\s*(.*)$")
+
+
+def _doc_texts(doc) -> list[str]:
+    # 全文段落文本,按文档顺序(含表格与文本框内段落,跳过兼容副本;域指令文本不在 w:t 里,自动排除)
+    return [p.text for p in _edit_paras(doc)]
+
+
+def _ref_section(texts: list[str]):
+    # 定位参考文献起始段:取后面 [n] 条目最多的那个"参考文献"开头段
+    # 返回 (起始下标, 无则 -1, {编号: 条目文本})
+    best, best_n = -1, 0
+    for i, t in enumerate(texts):
+        if t.strip().startswith("参考文献"):
+            n = sum(1 for s in texts[i + 1 :] if _REF_ENTRY_RE.match(s.strip()))
+            if n > best_n:
+                best, best_n = i, n
+    entries: dict[int, str] = {}
+    if best >= 0:
+        for s in texts[best + 1 :]:
+            m = _REF_ENTRY_RE.match(s.strip())
+            if m:
+                entries[int(m.group(1))] = m.group(2)
+    return best, entries
+
+
+def _citation_order(texts: list[str], ref_start: int) -> list[int]:
+    # 正文引用标记 [n] 的首次出现顺序;跳过参考文献条目自身
+    order: list[int] = []
+    for i, t in enumerate(texts):
+        if ref_start >= 0 and i > ref_start and _REF_ENTRY_RE.match(t.strip()):
+            continue
+        for m in _CITE_RE.finditer(t):
+            n = int(m.group(1))
+            if n not in order:
+                order.append(n)
+    return order
+
+
+def _ref_issues(texts: list[str]):
+    # 引用与文献一致性检查;返回 (起始下标, entries, 首现顺序, 问题列表, 提示列表)
+    ref_start, entries = _ref_section(texts)
+    order = _citation_order(texts, ref_start) if ref_start >= 0 else []
+    problems: list[str] = []
+    tips: list[str] = []
+    if ref_start < 0:
+        tips.append("未找到以'参考文献'开头的段落,引用与文献检查跳过")
+        return ref_start, entries, order, problems, tips
+    if entries:
+        nums = sorted(entries)
+        if nums != list(range(1, len(nums) + 1)):
+            problems.append(f"参考文献编号不连续: {nums}")
+        if order != list(range(1, len(order) + 1)):
+            problems.append(f"参考文献未按正文首次引用顺序排列: 正文顺序 {order}")
+        dangling = [n for n in order if n not in entries]
+        if dangling:
+            problems.append(f"正文引用了但文献表中不存在: {dangling}")
+        unused = [n for n in nums if n not in order]
+        if unused:
+            tips.append(f"文献表中有但正文未引用: {unused}")
+    tips.extend(_ref_format_tips(entries))
+    return ref_start, entries, order, problems, tips
+
+
+def _ref_format_tips(entries: dict[int, str]) -> list[str]:
+    # 文献条目格式提示。arXiv 只是预印本存储,不算期刊、未经同行评审,学术认可度存疑:
+    # 误标 [J] 是硬问题;"只挂 arXiv 号没见刊"的聚合成一条,提醒改引正式发表版本
+    tips: list[str] = []
+    preprints: list[int] = []
+    for n in sorted(entries):
+        e = entries[n]
+        low = e.lower()
+        has_arxiv = "arxiv" in low
+        if has_arxiv and "[j]" in low:
+            tips.append(f"[{n}] arXiv 预印本不是期刊文章,不应标 [J],应改为 [EB/OL]: {e[:50]}")
+        elif has_arxiv and "[eb/ol]" not in low and "[c]" not in low:
+            tips.append(f"[{n}] arXiv 预印本应标 [EB/OL]: {e[:50]}")
+        elif has_arxiv and "[c]" not in low:
+            # 会议/arXiv 并列([C]//... arXiv:xxxx)说明已正式发表,不算预印本
+            preprints.append(n)
+        if "[d]" in low and not re.search(r"大学|学院|研究院|University|Institute|Univ", e):
+            tips.append(f"[{n}] 学位论文缺授予单位: {e[:50]}")
+        if "[j]" in low and not has_arxiv and not re.search(r"\d+\s*\(\d+[^)]*\)|\d+\s*[-–]\s*\d+", e):
+            tips.append(f"[{n}] 期刊文章缺卷期号或页码: {e[:50]}")
+    if preprints:
+        tips.append(
+            f"{len(preprints)} 条为 arXiv 预印本(未经同行评审,学术认可度弱): [{'] ['.join(map(str, preprints))}];"
+            "对应成果若已正式见刊/见会,建议改引正式版本"
+        )
+    return tips
+
+
+def _check_one(orig: str) -> str:
+    path = resolve_existing(orig)
+    if not Path(path).is_file():
+        return f"文件不存在: {path}"
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    doc = loaded
+    texts = _doc_texts(doc)
+    ref_start, entries, order, problems, tips = _ref_issues(texts)
+    n_fields = sum(
+        1 for f in doc.element.body.iter(qn("w:fldChar"))
+        if f.get(qn("w:fldCharType")) == "begin"
+    )
+    n_img = sum(1 for d in doc.element.body.iter(qn("w:drawing")) if not _in_fallback(d))
+    stats = (
+        f"正文引用 {len(order)} 种 / 参考文献 {len(entries)} 条 / "
+        f"域 {n_fields} 个 / 图片 {n_img} 张"
+    )
+    # 图题:每图应有"图N"编号标题,编号从 1 连续
+    caps = []
+    for t in texts:
+        m = re.match(r"^图\s*(\d+)", t.strip())
+        if m:
+            caps.append(int(m.group(1)))
+    if n_img and not caps:
+        tips.append(f"有 {n_img} 张图片但没有'图N'编号题注(模板通常要求每图编号+标题,如'图1 系统功能结构图')")
+    elif caps and caps != list(range(1, len(caps) + 1)):
+        problems.append(f"图题编号不连续: {caps}")
+    elif caps and n_img and n_img != len(caps):
+        tips.append(f"图片 {n_img} 张与图题 {len(caps)} 个数量不一致")
+    # 固定行高 / 高亮 / 批注 / 空单元格
+    n_exact = sum(
+        1 for trh in doc.element.body.iter(qn("w:trHeight"))
+        if trh.get(qn("w:hRule")) == "exact"
+    )
+    if n_exact:
+        tips.append(f"{n_exact} 个表格行是固定行高(exact),超出行高的内容会被裁掉;写入类工具会自动放宽")
+    n_hl = sum(1 for p in _edit_paras(doc) if _para_highlighted(p))
+    if n_hl:
+        tips.append(f"{n_hl} 个段落带黄色高亮(多为模板填写说明残留),定稿前应清除")
+    comments = _template_comments(doc)
+    if comments:
+        tips.append(f"{len(comments)} 条 Word 批注未清理,定稿交付前用 docx_comments_clear 清掉")
+    n_empty = sum(
+        1 for tb in doc.tables for row in tb.rows
+        for c in _row_cells_unique(row) if not c.text.strip()
+    )
+    if n_empty:
+        tips.append(f"表格有 {n_empty} 个空单元格(表单待填项可忽略)")
+    # 交叉引用指向的书签必须存在
+    bookmarks = {b.get(qn("w:name")) for b in doc.element.body.iter(qn("w:bookmarkStart"))}
+    for it in doc.element.body.iter(qn("w:instrText")):
+        m = re.search(r'HYPERLINK\s+\\l\s+"([^"]+)"', it.text or "")
+        if m and m.group(1) not in bookmarks:
+            problems.append(f"交叉引用指向不存在的书签: {m.group(1)}")
+    head = f"检查 {Path(path).name}: {stats}"
+    if not problems and not tips:
+        return head + "\n未发现问题"
+    out = [head]
+    if problems:
+        out.append("问题(应修复):")
+        out += [f"- {p}" for p in problems]
+    if tips:
+        out.append("提示(酌情处理):")
+        out += [f"- {t}" for t in tips]
+    return "\n".join(out)
+
+
+@tool
+def docx_check(path: str = "", paths: list[str] | None = None) -> str:
+    """校验 Word 文档的常见定稿问题:参考文献编号连续性与正文首次引用顺序、引用与文献表对不上、arXiv 预印本误标 [J] 或未正式见刊、学位论文缺授予单位、期刊条目缺卷期页码、交叉引用书签失效、图题编号连续性、固定行高、高亮与批注残留、空单元格。改稿后或定稿交付前跑一遍,问题先修、提示酌情处理。相关修改用 docx_replace / docx_fields / docx_comments_clear 完成。
+
+    Args:
+        path: 文档路径
+        paths: 多个文档路径,批量检查;与 path 二选一
+    """
+    targets = pick_paths(path, paths)
+    if not targets:
+        return "path 与 paths 至少传一个"
+    return "\n\n".join(_check_one(t) for t in targets)
+
+
+@tool
+def docx_refs(path: str, action: str = "list") -> str:
+    """查看与校验 Word 文档的参考文献:list 逐条列出文献条目;check 校验编号连续性、正文首次引用顺序、条目格式(arXiv 预印本不算期刊、未经同行评审须标 [EB/OL],[D] 缺授予单位,[J] 缺卷期页码,只挂 arXiv 号的提示改引正式发表版本)。调整条目用 docx_replace 逐条替换。
+
+    Args:
+        path: 文档路径
+        action: list(列出条目) / check(校验问题)
+    """
+    if action not in ("list", "check"):
+        return f"未知操作 '{action}',可用: list / check"
+    path = resolve_existing(path)
+    if not Path(path).is_file():
+        return f"文件不存在: {path}"
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    texts = _doc_texts(loaded)
+    ref_start, entries = _ref_section(texts)
+    if ref_start < 0:
+        return "未找到以'参考文献'开头的段落"
+    if action == "list":
+        lines = [f"参考文献共 {len(entries)} 条:"]
+        lines += [f"[{n}] {entries[n]}" for n in sorted(entries)]
+        return "\n".join(lines)
+    _, _, _, problems, tips = _ref_issues(texts)
+    if not problems and not tips:
+        return "参考文献检查通过: 编号连续、按正文首次引用顺序、未发现格式问题"
+    out = []
+    if problems:
+        out.append("问题(应修复):")
+        out += [f"- {p}" for p in problems]
+    if tips:
+        out.append("提示(酌情处理):")
+        out += [f"- {t}" for t in tips]
+    return "\n".join(out)
+
+
+def _unwrap_elements(body, tag) -> int:
+    # 把 tag 元素拆包:子元素原位上移,文字与格式保留;返回拆包个数
+    n = 0
+    for el in list(body.iter(tag)):
+        if _in_fallback(el):
+            continue
+        parent = el.getparent()
+        if parent is None:
+            continue
+        idx = parent.index(el)
+        for child in list(el):
+            el.remove(child)
+            parent.insert(idx, child)
+            idx += 1
+        parent.remove(el)
+        n += 1
+    return n
+
+
+@tool
+def docx_fields(path: str, action: str = "list") -> str:
+    """查看或扁平化 Word 文档里的域:list 列出域类型与超链接目标;unlink 把全部域与超链接转成纯文本(保留显示文字,删除域代码与超链接字符样式),学校要求交无域打印版时用。unlink 不可逆,先 docx_copy 留一份原稿。
+
+    Args:
+        path: 文档路径
+        action: list(查看) / unlink(域转纯文本)
+    """
+    if action not in ("list", "unlink"):
+        return f"未知操作 '{action}',可用: list / unlink"
+    path = resolve_existing(path)
+    if not Path(path).is_file():
+        return f"文件不存在: {path}"
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    body = loaded.element.body
+    if action == "list":
+        kinds: Counter = Counter()
+        for it in body.iter(qn("w:instrText")):
+            t = (it.text or "").strip()
+            if t:
+                kinds[t.split()[0].strip("\\*").upper()] += 1
+        anchors: Counter = Counter()
+        for h in body.iter(qn("w:hyperlink")):
+            anchors[h.get(qn("w:anchor")) or "(外部链接)"] += 1
+        parts = []
+        if kinds:
+            parts.append("域: " + ", ".join(f"{k}×{v}" for k, v in kinds.most_common()))
+        if anchors:
+            shown = ", ".join(f"{k}×{v}" for k, v in anchors.most_common(10))
+            more = f" …共 {len(anchors)} 个目标" if len(anchors) > 10 else ""
+            parts.append(f"超链接元素 {sum(anchors.values())} 个: {shown}{more}")
+        return "\n".join(parts) or "文档中没有域或超链接"
+    n_link = _unwrap_elements(body, qn("w:hyperlink"))
+    n_simple = _unwrap_elements(body, qn("w:fldSimple"))
+    n_runs = 0
+    for p_el in list(body.iter(qn("w:p"))):
+        for r in list(p_el.iter(qn("w:r"))):
+            if _in_fallback(r):
+                continue
+            if r.find(qn("w:fldChar")) is not None or r.find(qn("w:instrText")) is not None:
+                r.getparent().remove(r)
+                n_runs += 1
+    # 超链接字符样式(蓝色下划线)一并去掉,正文纯文本化
+    for rs in list(body.iter(qn("w:rStyle"))):
+        if (rs.get(qn("w:val")) or "").lower() == "hyperlink":
+            rs.getparent().remove(rs)
+    loaded.save(path)
+    return (
+        f"已把 {Path(path).name} 的域与超链接转成纯文本: 拆开 {n_link} 个超链接元素、"
+        f"{n_simple} 个 fldSimple、移除 {n_runs} 个域代码 run;显示文字保留。"
+        "如需保留可更新域的原稿,请先 docx_copy 再操作"
+    )
+
+
+_PAPERS = {"A4": (21.0, 29.7), "B5": (17.6, 25.0), "Letter": (21.59, 27.94)}
+
+
+@tool
+def docx_page_setup(
+    path: str,
+    top_cm: float = 0,
+    bottom_cm: float = 0,
+    left_cm: float = 0,
+    right_cm: float = 0,
+    paper: str = "",
+) -> str:
+    """读取或设置 Word 页面:所有参数都不传时返回当前纸张与边距;传了则应用到全部节。模板类文档的页面设置要跟学校要求一致(常见 A4,上下 2.54cm、左右 3.17cm),docx_check 不查页面,拿不准时先用本工具看当前值。
+
+    Args:
+        path: 文档路径
+        top_cm: 上边距(cm),0 表示不改
+        bottom_cm: 下边距(cm),0 表示不改
+        left_cm: 左边距(cm),0 表示不改
+        right_cm: 右边距(cm),0 表示不改
+        paper: 纸张: A4 / B5 / Letter,留空不改
+    """
+    path = resolve_existing(path)
+    if not Path(path).is_file():
+        return f"文件不存在: {path}"
+    loaded = _load_doc(path)
+    if isinstance(loaded, str):
+        return loaded
+    doc = loaded
+    changed: list[str] = []
+    paper_u = paper.strip().upper()
+    if paper_u:
+        if paper_u not in _PAPERS:
+            return f"未知纸张 '{paper}',可用: A4 / B5 / Letter"
+        w_cm, h_cm = _PAPERS[paper_u]
+        for sec in doc.sections:
+            sec.page_width = Cm(w_cm)
+            sec.page_height = Cm(h_cm)
+        changed.append(f"纸张 {paper_u}")
+    for key, val in (("top", top_cm), ("bottom", bottom_cm), ("left", left_cm), ("right", right_cm)):
+        if val > 0:
+            for sec in doc.sections:
+                setattr(sec, f"{key}_margin", Cm(val))
+            changed.append(f"{key} 边距 {val}cm")
+    cur = doc.sections[0]
+    desc = (
+        f"纸张 {cur.page_width.cm:.1f}×{cur.page_height.cm:.1f}cm, 边距 "
+        f"上{cur.top_margin.cm:.2f} 下{cur.bottom_margin.cm:.2f} "
+        f"左{cur.left_margin.cm:.2f} 右{cur.right_margin.cm:.2f}cm"
+    )
+    if changed:
+        doc.save(path)
+        return f"已设置 {Path(path).name}: {', '.join(changed)};当前: {desc}"
+    return f"{Path(path).name} 当前页面: {desc}"
+
+
+def _doc_lines(doc) -> list[str]:
+    # 文档全部可见文本行(含表格与文本框内段落),供 docx_diff 对比
+    return [p.text.strip() for p in _edit_paras(doc) if p.text.strip()]
+
+
+@tool
+def docx_diff(path_a: str, path_b: str, context: int = 1) -> str:
+    """对比两份 Word 文档的文本差异(段落/表格/文本框行),输出 diff 风格的增删行与统计;改稿轮次之间用它确认改动范围,只比文字不比格式,无需渲染页面。
+
+    Args:
+        path_a: 旧版文档路径
+        path_b: 新版文档路径
+        context: 每处差异上下保留的行数
+    """
+    pa = resolve_existing(path_a)
+    pb = resolve_existing(path_b)
+    if not Path(pa).is_file():
+        return f"文件不存在: {pa}"
+    if not Path(pb).is_file():
+        return f"文件不存在: {pb}"
+    doc_a = _load_doc(pa)
+    doc_b = _load_doc(pb)
+    if isinstance(doc_a, str):
+        return doc_a
+    if isinstance(doc_b, str):
+        return doc_b
+    diff = list(
+        difflib.unified_diff(
+            _doc_lines(doc_a),
+            _doc_lines(doc_b),
+            fromfile=Path(pa).name,
+            tofile=Path(pb).name,
+            lineterm="",
+            n=max(0, context),
+        )
+    )
+    if not diff:
+        return f"{Path(pa).name} 与 {Path(pb).name} 文本一致"
+    adds = sum(1 for l in diff if l.startswith("+") and not l.startswith("+++"))
+    dels = sum(1 for l in diff if l.startswith("-") and not l.startswith("---"))
+    return f"差异: +{adds} / -{dels} 行\n" + "\n".join(diff)
